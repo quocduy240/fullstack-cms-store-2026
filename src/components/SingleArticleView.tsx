@@ -9,15 +9,22 @@ import {
   Edit3,
   CheckCircle2,
   AlertCircle,
+  ShoppingBag,
 } from 'lucide-react';
-import { WPPost, WPComment, WPSiteOptions } from '../types';
-import { extractTableOfContents, formatEditorialDate } from '../utils/wpHelpers';
+import { WPPost, WPComment, WPSiteOptions, MagentoProduct } from '../types';
+import {
+  extractTableOfContents,
+  formatEditorialDate,
+  formatVndCurrency,
+  matchEditorialShoppableProducts,
+} from '../utils/wpHelpers';
 import { ResilientImage } from './ResilientImage';
 
 interface SingleArticleViewProps {
   post: WPPost;
   comments: WPComment[];
   relatedPosts: WPPost[];
+  magentoProducts?: MagentoProduct[];
   siteOptions: WPSiteOptions;
   adminToken: string | null;
   onBack: () => void;
@@ -25,12 +32,14 @@ interface SingleArticleViewProps {
   onSelectCategory: (slug: string) => void;
   onSelectTag: (slug: string) => void;
   onEditInAdmin: (post: WPPost) => void;
+  onAddToCart?: (product: MagentoProduct, qty?: number) => void;
 }
 
 export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
   post,
   comments,
   relatedPosts,
+  magentoProducts = [],
   siteOptions,
   adminToken,
   onBack,
@@ -38,8 +47,10 @@ export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
   onSelectCategory,
   onSelectTag,
   onEditInAdmin,
+  onAddToCart,
 }) => {
   const [copiedLink, setCopiedLink] = useState(false);
+  const [addedShoppableSku, setAddedShoppableSku] = useState<string | null>(null);
   const [authorName, setAuthorName] = useState('');
   const [authorEmail, setAuthorEmail] = useState('');
   const [commentContent, setCommentContent] = useState('');
@@ -280,6 +291,72 @@ export const SingleArticleView: React.FC<SingleArticleViewProps> = ({
               </div>
             </div>
           </div>
+
+          {/* Upgrade 1: Shop the Story (Magento Products Featured in Editorial Article) */}
+          {magentoProducts.length > 0 && (
+            <div className="p-5 bg-white border border-stone-200 rounded-xl space-y-4">
+              <div className="flex items-center justify-between pb-2.5 border-b border-stone-200">
+                <div className="flex items-center gap-2 text-xs font-semibold text-stone-900">
+                  <ShoppingBag className="w-4 h-4 text-amber-900" />
+                  <span>Tác Phẩm Trong Bài (Shop the Story)</span>
+                </div>
+                <span className="text-[11px] font-mono-tabular text-amber-900 font-semibold">
+                  Magento D1
+                </span>
+              </div>
+              <div className="space-y-3">
+                {matchEditorialShoppableProducts(post, magentoProducts, 2).map((prod) => {
+                  const isAdded = addedShoppableSku === prod.sku;
+                  return (
+                    <div
+                      key={prod.sku}
+                      className="p-3 rounded-xl bg-[#FBF9F5] border border-stone-200 space-y-2.5"
+                    >
+                      <div className="flex items-center gap-3">
+                        <div className="w-14 h-14 rounded-lg overflow-hidden bg-stone-100 shrink-0">
+                          <ResilientImage
+                            src={prod.image_url}
+                            alt={prod.name}
+                            className="w-full h-full object-cover"
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-[11px] font-mono-tabular text-amber-900 font-semibold">
+                            {prod.sku}
+                          </div>
+                          <div className="text-xs font-semibold text-stone-900 line-clamp-2">
+                            {prod.name}
+                          </div>
+                          <div className="text-xs font-mono-tabular font-bold text-stone-900 mt-0.5">
+                            {formatVndCurrency(prod.price)}
+                          </div>
+                        </div>
+                      </div>
+                      {onAddToCart && (
+                        <button
+                          type="button"
+                          disabled={prod.stock_qty <= 0}
+                          onClick={() => {
+                            onAddToCart(prod, 1);
+                            setAddedShoppableSku(prod.sku);
+                            window.setTimeout(() => setAddedShoppableSku(null), 1600);
+                          }}
+                          className={`w-full py-1.5 px-3 rounded-lg text-xs font-semibold transition-colors flex items-center justify-center gap-1.5 ${
+                            isAdded
+                              ? 'bg-emerald-800 text-white'
+                              : 'bg-stone-900 hover:bg-amber-900 text-white'
+                          }`}
+                        >
+                          <ShoppingBag className="w-3.5 h-3.5" />
+                          <span>{isAdded ? 'Đã thêm vào giỏ' : 'Mua Ngay Từ Bài Viết'}</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </aside>
 
         {/* Main Editorial Article Prose (constrained to 65-75ch) */}

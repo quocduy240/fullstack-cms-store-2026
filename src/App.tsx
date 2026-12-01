@@ -508,6 +508,7 @@ export default function App() {
             post={activePost}
             comments={activePostComments}
             relatedPosts={activeRelatedPosts}
+            magentoProducts={magentoProducts}
             siteOptions={siteOptions}
             adminToken={adminToken}
             onBack={() => setViewMode('portal')}
@@ -518,6 +519,7 @@ export default function App() {
               setAdminInitialEditPost(post);
               setViewMode('wp-admin');
             }}
+            onAddToCart={handleAddToCart}
           />
         )}
 

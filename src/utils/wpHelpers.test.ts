@@ -17,6 +17,9 @@ import {
   filterAndMaskPublicTrackedOrders,
   isValidOrderTrackingQuery,
   validateMediaUpload,
+  matchEditorialShoppableProducts,
+  buildOrdersAccountingCsv,
+  sanitizeCsvCell,
 } from './wpHelpers';
 import {
   INITIAL_POSTS,
@@ -230,3 +233,18 @@ test('Security: validateMediaUpload blocks SVG/HTML XSS uploads and oversized fi
   });
   assert.equal(oversizedFile.valid, false);
 });
+
+test('Upgrade: matchEditorialShoppableProducts links editorial articles with relevant Magento SKUs', () => {
+  const horologyPost = INITIAL_POSTS[1]; // Bài viết về đồng hồ cơ
+  const matched = matchEditorialShoppableProducts(horologyPost, INITIAL_MAGENTO_PRODUCTS, 2);
+  assert.equal(matched.length, 2);
+  assert.equal(matched[0].category_id, 'horology');
+});
+
+test('Upgrade: buildOrdersAccountingCsv exports accounting ledger and blocks CSV formula injection', () => {
+  assert.equal(sanitizeCsvCell('=cmd|"/c calc"!A0'), `"'=cmd|""/c calc""!A0"`);
+  const csv = buildOrdersAccountingCsv(INITIAL_MAGENTO_ORDERS);
+  assert.equal(csv.includes('"Mã Đơn Hàng"'), true);
+  assert.equal(csv.includes('"AUR-2026-8801"'), true);
+});
+

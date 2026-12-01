@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   Layers,
   ShieldCheck,
+  Heart,
 } from 'lucide-react';
 import {
   MagentoCategory,
@@ -49,6 +50,15 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
   const [sortBy, setSortBy] = useState<'newest' | 'price_asc' | 'price_desc'>('newest');
   const [quickViewProduct, setQuickViewProduct] = useState<MagentoProduct | null>(null);
   const [addedSkuToast, setAddedSkuToast] = useState<string | null>(null);
+  const [wishlistSkus, setWishlistSkus] = useState<string[]>(['AUR-HOR-001']);
+  const [onlyWishlist, setOnlyWishlist] = useState<boolean>(false);
+  const [onlyInStock, setOnlyInStock] = useState<boolean>(false);
+
+  const toggleWishlist = (sku: string) => {
+    setWishlistSkus((prev) =>
+      prev.includes(sku) ? prev.filter((item) => item !== sku) : [...prev, sku]
+    );
+  };
 
   // 300ms Debounce for Live Search
   useEffect(() => {
@@ -58,10 +68,16 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
     return () => window.clearTimeout(timer);
   }, [rawSearch]);
 
-  const displayedProducts = filterAndSortMagentoProducts(products, {
+  const baseDisplayedProducts = filterAndSortMagentoProducts(products, {
     search: debouncedSearch,
     categoryId: selectedCategory,
     sort: sortBy,
+  });
+
+  const displayedProducts = baseDisplayedProducts.filter((p) => {
+    if (onlyWishlist && !wishlistSkus.includes(p.sku)) return false;
+    if (onlyInStock && (p.stock_status === 'OUT_OF_STOCK' || p.stock_qty <= 0)) return false;
+    return true;
   });
 
   const handleQuickAdd = (product: MagentoProduct) => {
@@ -236,8 +252,8 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
           </div>
         </div>
 
-        {/* Active Filter Summary */}
-        <div className="flex items-center justify-between text-xs text-stone-500 pt-2 border-t border-stone-100">
+        {/* Active Filter Summary + Quick Stock & Wishlist Toggles */}
+        <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500 pt-2 border-t border-stone-100">
           <div>
             Hiển thị <strong className="font-mono-tabular text-stone-900">{displayedProducts.length}</strong> /{' '}
             <span className="font-mono-tabular">{products.length}</span> sản phẩm chuẩn Magento Headless
@@ -248,8 +264,31 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
               </span>
             )}
           </div>
-          <div className="font-mono-tabular text-[11px] text-stone-500">
-            Debounce Live Search: 300ms · KV TTL: 600s
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setOnlyInStock((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors flex items-center gap-1 ${
+                onlyInStock
+                  ? 'bg-emerald-900 text-white border-emerald-900'
+                  : 'bg-[#FBF9F5] text-stone-700 border-stone-300 hover:border-stone-500'
+              }`}
+            >
+              <CheckCircle2 className="w-3 h-3" />
+              <span>Chỉ hiển thị Sẵn hàng</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setOnlyWishlist((prev) => !prev)}
+              className={`px-2.5 py-1 rounded-lg border text-[11px] font-medium transition-colors flex items-center gap-1 ${
+                onlyWishlist
+                  ? 'bg-amber-900 text-white border-amber-900'
+                  : 'bg-[#FBF9F5] text-stone-700 border-stone-300 hover:border-stone-500'
+              }`}
+            >
+              <Heart className="w-3 h-3" />
+              <span>Đã lưu ({wishlistSkus.length})</span>
+            </button>
           </div>
         </div>
       </section>
@@ -325,6 +364,19 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                         </span>
                       )}
                     </div>
+
+                    <button
+                      type="button"
+                      onClick={() => toggleWishlist(product.sku)}
+                      aria-label={`Lưu yêu thích ${product.name}`}
+                      className={`absolute bottom-3 left-3 p-1.5 rounded-lg border transition-colors shadow-xs ${
+                        wishlistSkus.includes(product.sku)
+                          ? 'bg-amber-900 text-white border-amber-900'
+                          : 'bg-white/95 text-stone-700 hover:text-amber-900 border-stone-200'
+                      }`}
+                    >
+                      <Heart className="w-3.5 h-3.5" />
+                    </button>
 
                     <button
                       type="button"

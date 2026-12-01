@@ -597,3 +597,100 @@ export function computeSalesAnalytics(
     statusBreakdown,
   };
 }
+
+/**
+ * Upgrade 1: Shoppable Editorial Content ("Shop the Story")
+ * Matches an editorial WordPress post with the most contextually relevant Magento catalog products.
+ */
+export function matchEditorialShoppableProducts(
+  post: WPPost,
+  products: MagentoProduct[],
+  limit = 2
+): MagentoProduct[] {
+  if (!post || !Array.isArray(products) || products.length === 0) return [];
+
+  const textCorpus = `${post.title} ${post.excerpt} ${post.slug} ${post.categories
+    .map((c) => c.slug)
+    .join(' ')} ${post.tags.map((t) => t.slug).join(' ')}`.toLowerCase();
+
+  let targetCategory = '';
+  if (
+    textCorpus.includes('dong-ho') ||
+    textCorpus.includes('titanium') ||
+    textCorpus.includes('chronograph') ||
+    textCorpus.includes('but-may') ||
+    textCorpus.includes('da-thuoc')
+  ) {
+    targetCategory = 'horology';
+  } else if (
+    textCorpus.includes('ca-phe') ||
+    textCorpus.includes('espresso') ||
+    textCorpus.includes('mino-yaki') ||
+    textCorpus.includes('pour-over')
+  ) {
+    targetCategory = 'coffee';
+  } else if (
+    textCorpus.includes('am-thanh') ||
+    textCorpus.includes('acoustic') ||
+    textCorpus.includes('hi-res') ||
+    textCorpus.includes('loa')
+  ) {
+    targetCategory = 'audio';
+  } else {
+    targetCategory = 'living';
+  }
+
+  const inStockFirst = [...products].sort((a, b) => b.stock_qty - a.stock_qty);
+  const matched = inStockFirst.filter((p) => p.category_id === targetCategory);
+  if (matched.length >= limit) {
+    return matched.slice(0, limit);
+  }
+  const others = inStockFirst.filter((p) => p.category_id !== targetCategory);
+  return [...matched, ...others].slice(0, limit);
+}
+
+/**
+ * Upgrade 2: Accounting Ledger CSV Generator with CSV Formula Injection Protection
+ * Safely escapes cells starting with =, +, -, @, \t, \r so spreadsheets cannot execute formulas.
+ */
+export function sanitizeCsvCell(val: unknown): string {
+  const raw = String(val ?? '').replace(/\r?\n/g, ' ').trim();
+  const safeFormula = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return `"${safeFormula.replace(/"/g, '""')}"`;
+}
+
+export function buildOrdersAccountingCsv(orders: MagentoOrder[]): string {
+  const headers = [
+    'Mã Đơn Hàng',
+    'Ngày Đặt',
+    'Khách Hàng',
+    'Số Điện Thoại',
+    'Thanh Toán',
+    'Mã Giảm Giá',
+    'Tạm Tính (VND)',
+    'Chiết Khấu (VND)',
+    'Thực Thu (VND)',
+    'Trạng Thái',
+    'Chi Tiết SKU',
+  ];
+
+  const rows = orders.map((o) => {
+    const skuSummary = o.items.map((i) => `${i.sku} x${i.qty}`).join('; ');
+    return [
+      sanitizeCsvCell(o.order_code),
+      sanitizeCsvCell(formatEditorialDate(o.created_at)),
+      sanitizeCsvCell(o.customer_name),
+      sanitizeCsvCell(o.customer_phone),
+      sanitizeCsvCell(o.payment_method),
+      sanitizeCsvCell(o.coupon_code || 'NONE'),
+      sanitizeCsvCell(o.subtotal_amount),
+      sanitizeCsvCell(o.discount_amount),
+      sanitizeCsvCell(o.total_amount),
+      sanitizeCsvCell(o.status.toUpperCase()),
+      sanitizeCsvCell(skuSummary),
+    ].join(',');
+  });
+
+  return [headers.map(sanitizeCsvCell).join(','), ...rows].join('\n');
+}
+

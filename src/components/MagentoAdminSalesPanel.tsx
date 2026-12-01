@@ -14,6 +14,7 @@ import {
   Trash2,
   Activity,
   X,
+  Download,
 } from 'lucide-react';
 import {
   MagentoOrder,
@@ -26,6 +27,7 @@ import {
   formatVndCurrency,
   formatEditorialDate,
   computeSalesAnalytics,
+  buildOrdersAccountingCsv,
 } from '../utils/wpHelpers';
 import { ResilientImage } from './ResilientImage';
 
@@ -77,11 +79,29 @@ export const MagentoAdminSalesPanel: React.FC<MagentoAdminSalesPanelProps> = ({
   const [statusFilter, setStatusFilter] = useState<'all' | OrderStatus>('all');
   const [orderSearch, setOrderSearch] = useState('');
   const [skuSearch, setSkuSearch] = useState('');
+  const [onlyLowStock, setOnlyLowStock] = useState(false);
   const [syncingWebhook, setSyncingWebhook] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+
+  const handleExportAccountingCsv = () => {
+    const csvContent = '\uFEFF' + buildOrdersAccountingCsv(filteredOrders);
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.setAttribute('download', `so-cai-don-hang-aurelia-${Date.now()}.csv`);
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setFeedback({
+      type: 'success',
+      message: `Đã xuất báo cáo kế toán (${filteredOrders.length} đơn hàng) ra định dạng CSV chuẩn UTF-8.`,
+    });
+  };
 
   // Inline SKU Edit State
   const [editingProduct, setEditingProduct] = useState<MagentoProduct | null>(null);
@@ -260,6 +280,7 @@ export const MagentoAdminSalesPanel: React.FC<MagentoAdminSalesPanelProps> = ({
   });
 
   const filteredProducts = products.filter((p) => {
+    if (onlyLowStock && p.stock_qty > 5) return false;
     const q = skuSearch.trim().toLowerCase();
     if (
       q &&
@@ -358,15 +379,25 @@ export const MagentoAdminSalesPanel: React.FC<MagentoAdminSalesPanelProps> = ({
               </h2>
             </div>
 
-            <div className="relative sm:w-72">
-              <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
-              <input
-                type="search"
-                value={orderSearch}
-                onChange={(e) => setOrderSearch(e.target.value)}
-                placeholder="Tìm mã đơn, tên khách, SĐT..."
-                className="w-full pl-9 pr-3 py-2 text-xs bg-[#FBF9F5] border border-stone-300 rounded-lg focus:outline-none focus:border-stone-900"
-              />
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="relative sm:w-64">
+                <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
+                <input
+                  type="search"
+                  value={orderSearch}
+                  onChange={(e) => setOrderSearch(e.target.value)}
+                  placeholder="Tìm mã đơn, tên khách, SĐT..."
+                  className="w-full pl-9 pr-3 py-2 text-xs bg-[#FBF9F5] border border-stone-300 rounded-lg focus:outline-none focus:border-stone-900"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportAccountingCsv}
+                className="px-3.5 py-2 text-xs font-semibold bg-stone-900 hover:bg-amber-900 text-white rounded-lg transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Xuất Sổ Cái Kế Toán (CSV)</span>
+              </button>
             </div>
           </div>
 
@@ -551,8 +582,8 @@ export const MagentoAdminSalesPanel: React.FC<MagentoAdminSalesPanelProps> = ({
               </div>
             </div>
 
-            {/* Search SKU input */}
-            <div className="flex items-center justify-between gap-4">
+            {/* Search SKU input & Low Stock Quick Filter */}
+            <div className="flex flex-wrap items-center justify-between gap-4">
               <div className="relative w-full max-w-md">
                 <Search className="w-4 h-4 text-stone-400 absolute left-3 top-2.5" />
                 <input
@@ -563,8 +594,18 @@ export const MagentoAdminSalesPanel: React.FC<MagentoAdminSalesPanelProps> = ({
                   className="w-full pl-9 pr-3 py-2 text-xs bg-[#FBF9F5] border border-stone-300 rounded-lg focus:outline-none focus:border-stone-900"
                 />
               </div>
-              <div className="text-xs text-stone-500 font-mono-tabular hidden sm:block">
-                Tự động xóa cache KV khi cập nhật giá / tồn kho
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setOnlyLowStock((prev) => !prev)}
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                    onlyLowStock
+                      ? 'bg-amber-900 text-white border-amber-900'
+                      : 'bg-[#FBF9F5] text-stone-700 border-stone-300 hover:border-stone-500'
+                  }`}
+                >
+                  Chỉ xem SKU sắp hết hàng (≤ 5)
+                </button>
               </div>
             </div>
 
