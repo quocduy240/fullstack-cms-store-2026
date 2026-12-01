@@ -5,8 +5,22 @@ import {
   buildRssXml,
   validateAdminCredentials,
   DEFAULT_ADMIN_EMAIL,
+  calculateCartTotals,
+  filterAndSortMagentoProducts,
 } from './utils/wpHelpers';
-import { WPPost, WPTerm, WPSiteOptions } from './types';
+import {
+  WPPost,
+  WPTerm,
+  WPSiteOptions,
+  MagentoProduct,
+  MagentoCart,
+  MagentoOrder,
+} from './types';
+import {
+  INITIAL_MAGENTO_CATEGORIES,
+  INITIAL_MAGENTO_PRODUCTS,
+  INITIAL_MAGENTO_COUPONS,
+} from './data/seedData';
 
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -57,6 +71,8 @@ export interface Env {
   R2: R2Bucket;
   ADMIN_TOKEN: string;
   ADMIN_EMAIL?: string;
+  MAGENTO_BASE_URL?: string;
+  MAGENTO_ACCESS_TOKEN?: string;
 }
 
 const CORS_HEADERS = {
@@ -241,12 +257,17 @@ export default {
             : jsonResponse({ success: false, error: check.error || 'Sai thông tin đăng nhập Admin' }, 401);
         }
 
-        // Enforce Bearer ADMIN_TOKEN on all /api/admin/* routes, /api/upload, and mutating methods except public comment creation
-        const isPublicCommentPost = path === '/api/wp/comments' && method === 'POST';
+        // Enforce Bearer ADMIN_TOKEN on all /api/admin/* routes, /api/upload, /api/webhooks/magento, and mutating methods except public comments, cart, and order checkout
+        const isPublicCustomerMutation =
+          (path === '/api/wp/comments' && method === 'POST') ||
+          path.startsWith('/api/magento/cart') ||
+          (path === '/api/orders' && method === 'POST');
+
         const requiresAdmin =
           path.startsWith('/api/admin/') ||
           path === '/api/upload' ||
-          (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCommentPost);
+          path === '/api/webhooks/magento' ||
+          (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCustomerMutation);
 
         if (requiresAdmin && !verifyAdminToken(request, env)) {
           return jsonResponse({ success: false, error: 'Unauthorized: Yêu cầu Bearer ADMIN_TOKEN' }, 401);
@@ -734,6 +755,383 @@ export default {
 
           ctx.waitUntil(purgeWpCaches(env));
           return jsonResponse({ success: true });
+        }
+
+        // ====================================================================
+        // MAGENTO HEADLESS COMMERCE & SALES MANAGEMENT APIs (D1 + KV + R2)
+        // ====================================================================
+
+        // GET /api/magento/categories
+        if (path === '/api/magento/categories' && method === 'GET') {
+          const cached = await env.KV.get('magento:cache:categories', 'json');
+          if (cached) {
+            return jsonResponse({ source: 'KV_CACHE', data: cached });
+          }
+          await env.KV.put('magento:cache:categories', JSON.stringify(INITIAL_MAGENTO_CATEGORIES), {
+            expirationTtl: 600,
+          });
+          return jsonResponse({ source: 'MAGENTO_GRAPHQL_EDGE', data: INITIAL_MAGENTO_CATEGORIES });
+        }
+
+        // GET /api/magento/products
+        if (path === '/api/magento/products' && method === 'GET') {
+          const search = (url.searchParams.get('search') || '').trim();
+          const categoryId = (url.searchParams.get('category_id') || 'all').trim();
+          const sort = (url.searchParams.get('sort') || 'newest').trim();
+          const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+
+          const cacheKey = `magento:cache:products:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
+          const cached = await env.KV.get(cacheKey, 'json');
+          if (cached) {
+            return jsonResponse({ source: 'KV_CACHE', ...(cached as Record<string, unknown>) });
+          }
+
+          let products: MagentoProduct[] = [...INITIAL_MAGENTO_PRODUCTS];
+          try {
+            const { results } = await env.DB.prepare(
+              'SELECT * FROM magento_products ORDER BY id ASC'
+            ).all<Record<string, unknown>>();
+            if (results && results.length > 0) {
+              products = results.map((r) => ({
+                id: Number(r.id),
+                sku: String(r.sku),
+                name: String(r.name),
+                category_id: String(r.category_id),
+                category_name: String(r.category_name),
+                price: Number(r.price),
+                original_price: Number(r.original_price),
+                stock_status: (r.stock_status as 'IN_STOCK' | 'OUT_OF_STOCK') || 'IN_STOCK',
+                stock_qty: Number(r.stock_qty || 0),
+                image_url: String(r.image_url),
+                short_description: String(r.short_description || ''),
+                specs: JSON.parse(String(r.specs_json || '{}')),
+                is_new: Boolean(r.is_new),
+              }));
+            }
+          } catch {
+            // Use INITIAL_MAGENTO_PRODUCTS if table not initialized yet
+          }
+
+          const filtered = filterAndSortMagentoProducts(products, {
+            search,
+            categoryId,
+            sort,
+          });
+
+          const payload = {
+            data: filtered,
+            coupons: INITIAL_MAGENTO_COUPONS,
+            pagination: { page, total: filtered.length },
+          };
+
+          await env.KV.put(cacheKey, JSON.stringify(payload), { expirationTtl: 600 });
+          return jsonResponse({ source: 'D1_MAGENTO_CATALOG', ...payload });
+        }
+
+        // POST /api/magento/cart (createEmptyCart or retrieve existing cart from KV)
+        if (path === '/api/magento/cart' && method === 'POST') {
+          let body: { cart_id?: string } = {};
+          try {
+            body = (await request.json()) as { cart_id?: string };
+          } catch {
+            body = {};
+          }
+          const cartId = body.cart_id || `m2-cart-${crypto.randomUUID().slice(0, 8)}`;
+          const existing = await env.KV.get<MagentoCart>(`magento:cart:${cartId}`, 'json');
+          if (existing) {
+            return jsonResponse({ data: existing });
+          }
+          const emptyCart: MagentoCart = {
+            cart_id: cartId,
+            items: [],
+            coupon_code: null,
+            subtotal_amount: 0,
+            discount_amount: 0,
+            total_amount: 0,
+          };
+          await env.KV.put(`magento:cart:${cartId}`, JSON.stringify(emptyCart), {
+            expirationTtl: 86400,
+          });
+          return jsonResponse({ data: emptyCart }, 201);
+        }
+
+        // POST /api/magento/cart/coupon (applyCouponToCart)
+        if (path === '/api/magento/cart/coupon' && method === 'POST') {
+          const body = (await request.json()) as {
+            items?: MagentoCart['items'];
+            coupon_code?: string | null;
+          };
+          const totals = calculateCartTotals(
+            body.items || [],
+            body.coupon_code || null,
+            INITIAL_MAGENTO_COUPONS
+          );
+          if (totals.coupon_error) {
+            return jsonResponse({ success: false, error: totals.coupon_error, ...totals }, 400);
+          }
+          return jsonResponse({ success: true, ...totals });
+        }
+
+        // POST /api/orders (Create customer order in D1 orders table)
+        if (path === '/api/orders' && method === 'POST') {
+          const body = (await request.json()) as {
+            customer_name?: string;
+            customer_phone?: string;
+            customer_email?: string;
+            shipping_address?: string;
+            payment_method?: 'COD' | 'VIETQR';
+            coupon_code?: string | null;
+            items?: MagentoCart['items'];
+            notes?: string;
+          };
+
+          if (
+            !body.customer_name?.trim() ||
+            !body.customer_phone?.trim() ||
+            !body.shipping_address?.trim() ||
+            !Array.isArray(body.items) ||
+            body.items.length === 0
+          ) {
+            return jsonResponse(
+              { error: 'Vui lòng điền đầy đủ Họ tên, Số điện thoại, Địa chỉ và Sản phẩm.' },
+              400
+            );
+          }
+
+          const totals = calculateCartTotals(
+            body.items,
+            body.coupon_code,
+            INITIAL_MAGENTO_COUPONS
+          );
+          const orderCode = `AUR-2026-${Math.floor(1000 + Math.random() * 9000)}`;
+
+          await env.DB.prepare(
+            'INSERT INTO orders (order_code, customer_name, customer_phone, customer_email, shipping_address, payment_method, coupon_code, subtotal_amount, discount_amount, total_amount, status, items_json, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+            .bind(
+              orderCode,
+              body.customer_name.trim(),
+              body.customer_phone.trim(),
+              (body.customer_email || '').trim(),
+              body.shipping_address.trim(),
+              body.payment_method === 'VIETQR' ? 'VIETQR' : 'COD',
+              totals.applied_coupon,
+              totals.subtotal_amount,
+              totals.discount_amount,
+              totals.total_amount,
+              'pending',
+              JSON.stringify(body.items),
+              (body.notes || '').trim()
+            )
+            .run();
+
+          return jsonResponse(
+            {
+              success: true,
+              order_code: orderCode,
+              total_amount: totals.total_amount,
+              payment_method: body.payment_method === 'VIETQR' ? 'VIETQR' : 'COD',
+            },
+            201
+          );
+        }
+
+        // GET /api/orders/track?query=...
+        if (path === '/api/orders/track' && method === 'GET') {
+          const q = (url.searchParams.get('query') || '').trim();
+          if (!q) {
+            return jsonResponse({ error: 'Vui lòng nhập Mã đơn hàng hoặc Số điện thoại' }, 400);
+          }
+
+          const { results } = await env.DB.prepare(
+            'SELECT * FROM orders WHERE UPPER(order_code) = UPPER(?) OR customer_phone = ? ORDER BY id DESC'
+          )
+            .bind(q, q)
+            .all<Record<string, unknown>>();
+
+          const orders: MagentoOrder[] = (results || []).map((r) => ({
+            id: Number(r.id),
+            order_code: String(r.order_code),
+            customer_name: String(r.customer_name),
+            customer_phone: String(r.customer_phone),
+            customer_email: String(r.customer_email || ''),
+            shipping_address: String(r.shipping_address),
+            payment_method: (r.payment_method as 'COD' | 'VIETQR') || 'COD',
+            coupon_code: r.coupon_code ? String(r.coupon_code) : null,
+            subtotal_amount: Number(r.subtotal_amount || 0),
+            discount_amount: Number(r.discount_amount || 0),
+            total_amount: Number(r.total_amount || 0),
+            status: (r.status as MagentoOrder['status']) || 'pending',
+            items: JSON.parse(String(r.items_json || '[]')),
+            notes: String(r.notes || ''),
+            created_at: String(r.created_at || ''),
+            updated_at: String(r.updated_at || ''),
+          }));
+
+          return jsonResponse({ data: orders });
+        }
+
+        // POST /api/webhooks/magento (Protected by ADMIN_TOKEN: real-time price/stock sync & KV purge)
+        if (path === '/api/webhooks/magento' && method === 'POST') {
+          const body = (await request.json()) as {
+            event_type?: string;
+            sku?: string;
+            price?: number;
+            stock_qty?: number;
+            payload?: string;
+          };
+
+          const eventType = body.event_type || 'catalog.product.realtime_sync';
+          const sku = (body.sku || 'ALL-SKUS').trim().toUpperCase();
+
+          if (body.sku && (body.price !== undefined || body.stock_qty !== undefined)) {
+            const stockStatus =
+              body.stock_qty !== undefined && body.stock_qty <= 0 ? 'OUT_OF_STOCK' : 'IN_STOCK';
+            await env.DB.prepare(
+              'UPDATE magento_products SET price = COALESCE(?, price), stock_qty = COALESCE(?, stock_qty), stock_status = ?, updated_at = CURRENT_TIMESTAMP WHERE sku = ?'
+            )
+              .bind(
+                body.price ?? null,
+                body.stock_qty ?? null,
+                stockStatus,
+                sku
+              )
+              .run();
+          }
+
+          await env.KV.delete('magento:cache:products:all:newest::1');
+          await env.KV.delete('magento:cache:categories');
+
+          const summaryPayload =
+            body.payload ||
+            `Đồng bộ Webhook Magento SKU ${sku}: Đã cập nhật giá/tồn kho và xóa KV Edge Cache.`;
+
+          await env.DB.prepare(
+            'INSERT INTO sync_logs (event_type, sku, payload, cache_purged) VALUES (?, ?, ?, 1)'
+          )
+            .bind(eventType, sku, summaryPayload)
+            .run();
+
+          return jsonResponse({
+            success: true,
+            sku,
+            cache_purged: true,
+            message: summaryPayload,
+          });
+        }
+
+        // GET /api/admin/orders
+        if (path === '/api/admin/orders' && method === 'GET') {
+          const { results } = await env.DB.prepare(
+            'SELECT * FROM orders ORDER BY id DESC'
+          ).all<Record<string, unknown>>();
+
+          const orders: MagentoOrder[] = (results || []).map((r) => ({
+            id: Number(r.id),
+            order_code: String(r.order_code),
+            customer_name: String(r.customer_name),
+            customer_phone: String(r.customer_phone),
+            customer_email: String(r.customer_email || ''),
+            shipping_address: String(r.shipping_address),
+            payment_method: (r.payment_method as 'COD' | 'VIETQR') || 'COD',
+            coupon_code: r.coupon_code ? String(r.coupon_code) : null,
+            subtotal_amount: Number(r.subtotal_amount || 0),
+            discount_amount: Number(r.discount_amount || 0),
+            total_amount: Number(r.total_amount || 0),
+            status: (r.status as MagentoOrder['status']) || 'pending',
+            items: JSON.parse(String(r.items_json || '[]')),
+            notes: String(r.notes || ''),
+            created_at: String(r.created_at || ''),
+            updated_at: String(r.updated_at || ''),
+          }));
+
+          return jsonResponse({ data: orders });
+        }
+
+        // PUT /api/admin/orders (Approve / update order fulfillment status)
+        if (path === '/api/admin/orders' && method === 'PUT') {
+          const body = (await request.json()) as {
+            order_code?: string;
+            status?: MagentoOrder['status'];
+          };
+          if (!body.order_code || !body.status) {
+            return jsonResponse({ error: 'Thiếu mã đơn hàng hoặc trạng thái mới' }, 400);
+          }
+
+          await env.DB.prepare(
+            'UPDATE orders SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE order_code = ?'
+          )
+            .bind(body.status, body.order_code)
+            .run();
+
+          return jsonResponse({ success: true, order_code: body.order_code, status: body.status });
+        }
+
+        // POST /api/admin/products (Create or upsert SKU in magento_products)
+        if (path === '/api/admin/products' && method === 'POST') {
+          const body = (await request.json()) as Partial<MagentoProduct>;
+          if (!body.sku?.trim() || !body.name?.trim()) {
+            return jsonResponse({ error: 'Vui lòng nhập mã SKU và Tên sản phẩm' }, 400);
+          }
+          const sku = body.sku.trim().toUpperCase();
+          const stockQty = Number(body.stock_qty ?? 10);
+          const stockStatus = stockQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK';
+
+          await env.DB.prepare(
+            'INSERT INTO magento_products (sku, name, category_id, category_name, price, original_price, stock_status, stock_qty, image_url, short_description, specs_json, is_new) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          )
+            .bind(
+              sku,
+              body.name.trim(),
+              body.category_id || 'living',
+              body.category_name || 'Kiến Trúc & Nội Thất',
+              Number(body.price || 0),
+              Number(body.original_price || body.price || 0),
+              stockStatus,
+              stockQty,
+              body.image_url || '/src/assets/images/product_desk_lamp_1796113306639.jpg',
+              body.short_description || '',
+              JSON.stringify(body.specs || {}),
+              body.is_new ? 1 : 0
+            )
+            .run();
+
+          await env.KV.delete('magento:cache:products:all:newest::1');
+          return jsonResponse({ success: true, sku }, 201);
+        }
+
+        // PUT /api/admin/products/:sku (Update SKU price, stock, or details)
+        if (path.startsWith('/api/admin/products/') && method === 'PUT') {
+          const sku = decodeURIComponent(path.replace('/api/admin/products/', '')).toUpperCase();
+          const body = (await request.json()) as Partial<MagentoProduct>;
+          const stockQty = Number(body.stock_qty ?? 0);
+          const stockStatus = stockQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK';
+
+          await env.DB.prepare(
+            'UPDATE magento_products SET name = COALESCE(?, name), price = COALESCE(?, price), original_price = COALESCE(?, original_price), stock_qty = ?, stock_status = ?, image_url = COALESCE(?, image_url), short_description = COALESCE(?, short_description), updated_at = CURRENT_TIMESTAMP WHERE sku = ?'
+          )
+            .bind(
+              body.name ?? null,
+              body.price ?? null,
+              body.original_price ?? null,
+              stockQty,
+              stockStatus,
+              body.image_url ?? null,
+              body.short_description ?? null,
+              sku
+            )
+            .run();
+
+          await env.KV.delete('magento:cache:products:all:newest::1');
+          return jsonResponse({ success: true, sku, stock_qty: stockQty, stock_status: stockStatus });
+        }
+
+        // GET /api/admin/sync-logs
+        if (path === '/api/admin/sync-logs' && method === 'GET') {
+          const { results } = await env.DB.prepare(
+            'SELECT * FROM sync_logs ORDER BY id DESC LIMIT 30'
+          ).all();
+          return jsonResponse({ data: results });
         }
 
         // GET /api/files/* -> Serve R2 object

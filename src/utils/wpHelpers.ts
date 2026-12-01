@@ -1,4 +1,15 @@
-import { TocHeading, SeoAnalysisResult, WPPost, WPSiteOptions } from '../types';
+import {
+  TocHeading,
+  SeoAnalysisResult,
+  WPPost,
+  WPSiteOptions,
+  MagentoCartItem,
+  MagentoCoupon,
+  MagentoProduct,
+  MagentoOrder,
+  SalesAnalyticsSummary,
+  OrderStatus,
+} from '../types';
 
 /**
  * Convert Vietnamese string into SEO-friendly URL slug.
@@ -229,4 +240,163 @@ export function validateAdminCredentials(params: {
 
   return { valid: true, email: allowedEmail };
 }
+
+// ============================================================================
+// MAGENTO HEADLESS COMMERCE & SALES ANALYTICS PURE LOGIC
+// ============================================================================
+
+export function formatVndCurrency(amount: number): string {
+  const safe = Number.isFinite(amount) ? Math.round(amount) : 0;
+  return `${safe.toLocaleString('vi-VN')} ₫`;
+}
+
+export function calculateDiscountPercent(price: number, originalPrice: number): number {
+  if (!originalPrice || originalPrice <= price) return 0;
+  return Math.round(((originalPrice - price) / originalPrice) * 100);
+}
+
+export function calculateCartTotals(
+  items: MagentoCartItem[],
+  couponCode: string | null | undefined,
+  coupons: MagentoCoupon[]
+): {
+  subtotal_amount: number;
+  discount_amount: number;
+  total_amount: number;
+  applied_coupon: string | null;
+  coupon_error?: string;
+} {
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const rawCode = (couponCode || '').trim().toUpperCase();
+
+  if (!rawCode) {
+    return {
+      subtotal_amount: subtotal,
+      discount_amount: 0,
+      total_amount: subtotal,
+      applied_coupon: null,
+    };
+  }
+
+  const matched = coupons.find((c) => c.code.toUpperCase() === rawCode);
+  if (!matched) {
+    return {
+      subtotal_amount: subtotal,
+      discount_amount: 0,
+      total_amount: subtotal,
+      applied_coupon: null,
+      coupon_error: `Mã giảm giá "${rawCode}" không tồn tại hoặc đã hết hạn.`,
+    };
+  }
+
+  if (subtotal < matched.min_order_amount) {
+    return {
+      subtotal_amount: subtotal,
+      discount_amount: 0,
+      total_amount: subtotal,
+      applied_coupon: null,
+      coupon_error: `Mã "${matched.code}" yêu cầu đơn hàng tối thiểu ${formatVndCurrency(
+        matched.min_order_amount
+      )}.`,
+    };
+  }
+
+  const rawDiscount = Math.round((subtotal * matched.discount_percent) / 100);
+  const discount = Math.min(rawDiscount, matched.max_discount);
+  const total = Math.max(0, subtotal - discount);
+
+  return {
+    subtotal_amount: subtotal,
+    discount_amount: discount,
+    total_amount: total,
+    applied_coupon: matched.code,
+  };
+}
+
+export function filterAndSortMagentoProducts(
+  products: MagentoProduct[],
+  params: {
+    search?: string;
+    categoryId?: string;
+    sort?: 'newest' | 'price_asc' | 'price_desc' | string;
+  }
+): MagentoProduct[] {
+  let list = [...products];
+  const categoryId = (params.categoryId || '').trim();
+  const search = (params.search || '').trim().toLowerCase();
+  const sort = params.sort || 'newest';
+
+  if (categoryId && categoryId !== 'all') {
+    list = list.filter((p) => p.category_id === categoryId);
+  }
+
+  if (search) {
+    list = list.filter(
+      (p) =>
+        p.name.toLowerCase().includes(search) ||
+        p.sku.toLowerCase().includes(search) ||
+        p.short_description.toLowerCase().includes(search) ||
+        p.category_name.toLowerCase().includes(search)
+    );
+  }
+
+  if (sort === 'price_asc') {
+    list.sort((a, b) => a.price - b.price);
+  } else if (sort === 'price_desc') {
+    list.sort((a, b) => b.price - a.price);
+  } else {
+    list.sort((a, b) => {
+      if (Boolean(b.is_new) !== Boolean(a.is_new)) {
+        return b.is_new ? 1 : -1;
+      }
+      return a.id - b.id;
+    });
+  }
+
+  return list;
+}
+
+export function computeSalesAnalytics(
+  orders: MagentoOrder[],
+  products: MagentoProduct[]
+): SalesAnalyticsSummary {
+  const statusBreakdown: Record<OrderStatus, number> = {
+    pending: 0,
+    confirmed: 0,
+    shipping: 0,
+    completed: 0,
+    cancelled: 0,
+  };
+
+  let totalGmv = 0;
+  let completedRevenue = 0;
+  let activeOrdersCount = 0;
+
+  for (const order of orders) {
+    const st = order.status || 'pending';
+    statusBreakdown[st] = (statusBreakdown[st] || 0) + 1;
+    if (st !== 'cancelled') {
+      totalGmv += order.total_amount;
+      activeOrdersCount += 1;
+    }
+    if (st === 'completed') {
+      completedRevenue += order.total_amount;
+    }
+  }
+
+  const averageOrderValue = activeOrdersCount > 0 ? Math.round(totalGmv / activeOrdersCount) : 0;
+  const lowStockCount = products.filter((p) => p.stock_qty <= 5).length;
+
+  return {
+    totalOrders: orders.length,
+    totalGmv,
+    completedRevenue,
+    averageOrderValue,
+    pendingOrdersCount: statusBreakdown.pending,
+    shippingOrdersCount: statusBreakdown.shipping,
+    lowStockCount,
+    statusBreakdown,
+  };
+}
+
 

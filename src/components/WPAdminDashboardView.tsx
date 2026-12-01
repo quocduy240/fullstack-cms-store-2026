@@ -15,6 +15,8 @@ import {
   ExternalLink,
   CheckCircle2,
   AlertCircle,
+  ShoppingBag,
+  PackageCheck,
 } from 'lucide-react';
 import {
   WPPost,
@@ -24,6 +26,9 @@ import {
   WPSiteOptions,
   WPNavMenuItem,
   PostType,
+  MagentoOrder,
+  MagentoProduct,
+  MagentoSyncLog,
 } from '../types';
 import {
   formatEditorialDate,
@@ -32,9 +37,12 @@ import {
 } from '../utils/wpHelpers';
 import { WPRichEditor } from './WPRichEditor';
 import { ResilientImage } from './ResilientImage';
+import { MagentoAdminSalesPanel } from './MagentoAdminSalesPanel';
 
 export type WPAdminSection =
   | 'dashboard'
+  | 'magento-orders'
+  | 'magento-catalog'
   | 'posts'
   | 'pages'
   | 'terms'
@@ -50,6 +58,9 @@ interface WPAdminDashboardViewProps {
   comments: WPComment[];
   mediaList: WPMediaItem[];
   siteOptions: WPSiteOptions;
+  orders: MagentoOrder[];
+  products: MagentoProduct[];
+  syncLogs: MagentoSyncLog[];
   initialSection?: WPAdminSection;
   initialEditPost?: WPPost | null;
   onRefreshAll: () => Promise<void>;
@@ -64,6 +75,9 @@ export const WPAdminDashboardView: React.FC<WPAdminDashboardViewProps> = ({
   comments,
   mediaList,
   siteOptions,
+  orders,
+  products,
+  syncLogs,
   initialSection = 'dashboard',
   initialEditPost = null,
   onRefreshAll,
@@ -286,6 +300,8 @@ export const WPAdminDashboardView: React.FC<WPAdminDashboardViewProps> = ({
     }
   };
 
+  const pendingOrdersCount = orders.filter((o) => o.status === 'pending').length;
+
   const navItems: { id: WPAdminSection; label: string; icon: React.ReactNode; badge?: number }[] = [
     {
       id: 'dashboard',
@@ -293,8 +309,19 @@ export const WPAdminDashboardView: React.FC<WPAdminDashboardViewProps> = ({
       icon: <LayoutDashboard className="w-4 h-4" />,
     },
     {
+      id: 'magento-orders',
+      label: `Đơn Hàng Magento (${orders.length})`,
+      icon: <PackageCheck className="w-4 h-4" />,
+      badge: pendingOrdersCount,
+    },
+    {
+      id: 'magento-catalog',
+      label: `Sản Phẩm & Kho (${products.length})`,
+      icon: <ShoppingBag className="w-4 h-4" />,
+    },
+    {
       id: 'posts',
-      label: `Bài Viết (${allBlogPosts.length})`,
+      label: `Bài Viết CMS (${allBlogPosts.length})`,
       icon: <FileText className="w-4 h-4" />,
     },
     {
@@ -1233,6 +1260,19 @@ export const WPAdminDashboardView: React.FC<WPAdminDashboardViewProps> = ({
                     </div>
                   </div>
                 </form>
+              )}
+
+              {/* 8. MAGENTO ORDERS & CATALOG SALES MANAGEMENT */}
+              {(activeSection === 'magento-orders' || activeSection === 'magento-catalog') && (
+                <MagentoAdminSalesPanel
+                  mode={activeSection}
+                  adminToken={adminToken}
+                  orders={orders}
+                  products={products}
+                  syncLogs={syncLogs}
+                  mediaList={mediaList}
+                  onRefreshAll={onRefreshAll}
+                />
               )}
             </>
           )}

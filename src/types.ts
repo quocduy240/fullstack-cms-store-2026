@@ -82,3 +82,102 @@ export interface SeoAnalysisResult {
   readingTimeMinutes: number;
   recommendations: string[];
 }
+
+// ============================================================================
+// MAGENTO HEADLESS E-COMMERCE & SALES MANAGEMENT TYPES
+// ============================================================================
+
+export type StockStatus = 'IN_STOCK' | 'OUT_OF_STOCK';
+export type OrderStatus = 'pending' | 'confirmed' | 'shipping' | 'completed' | 'cancelled';
+export type PaymentMethod = 'COD' | 'VIETQR';
+
+export interface MagentoCategory {
+  id: string;
+  name: string;
+  slug: string;
+  description: string;
+  product_count?: number;
+}
+
+export interface MagentoProduct {
+  id: number;
+  sku: string;
+  name: string;
+  category_id: string;
+  category_name: string;
+  price: number;
+  original_price: number;
+  stock_status: StockStatus;
+  stock_qty: number;
+  image_url: string;
+  short_description: string;
+  specs: Record<string, string>;
+  is_new?: boolean;
+}
+
+export interface MagentoCartItem {
+  sku: string;
+  name: string;
+  price: number;
+  original_price: number;
+  qty: number;
+  image_url: string;
+  category_name: string;
+}
+
+export interface MagentoCart {
+  cart_id: string;
+  items: MagentoCartItem[];
+  coupon_code: string | null;
+  subtotal_amount: number;
+  discount_amount: number;
+  total_amount: number;
+}
+
+export interface MagentoCoupon {
+  code: string;
+  discount_percent: number;
+  max_discount: number;
+  min_order_amount: number;
+  description: string;
+}
+
+export interface MagentoOrder {
+  id: number;
+  order_code: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_email: string;
+  shipping_address: string;
+  payment_method: PaymentMethod;
+  coupon_code: string | null;
+  subtotal_amount: number;
+  discount_amount: number;
+  total_amount: number;
+  status: OrderStatus;
+  items: MagentoCartItem[];
+  notes: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface MagentoSyncLog {
+  id: number;
+  event_type: string;
+  sku: string;
+  payload: string;
+  cache_purged: boolean;
+  created_at: string;
+}
+
+export interface SalesAnalyticsSummary {
+  totalOrders: number;
+  totalGmv: number;
+  completedRevenue: number;
+  averageOrderValue: number;
+  pendingOrdersCount: number;
+  shippingOrdersCount: number;
+  lowStockCount: number;
+  statusBreakdown: Record<OrderStatus, number>;
+}
+

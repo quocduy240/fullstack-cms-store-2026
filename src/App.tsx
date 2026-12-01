@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { ShoppingBag } from 'lucide-react';
 import {
   WPPost,
   WPTerm,
@@ -6,6 +7,12 @@ import {
   WPMediaItem,
   WPSiteOptions,
   WPNavMenuItem,
+  MagentoProduct,
+  MagentoCategory,
+  MagentoCoupon,
+  MagentoOrder,
+  MagentoSyncLog,
+  MagentoCartItem,
 } from './types';
 import {
   INITIAL_POSTS,
@@ -13,16 +20,24 @@ import {
   INITIAL_COMMENTS,
   INITIAL_MEDIA,
   INITIAL_SITE_OPTIONS,
+  INITIAL_MAGENTO_PRODUCTS,
+  INITIAL_MAGENTO_CATEGORIES,
+  INITIAL_MAGENTO_COUPONS,
+  INITIAL_MAGENTO_ORDERS,
+  INITIAL_SYNC_LOGS,
 } from './data/seedData';
 import { PublicPortalView } from './components/PublicPortalView';
 import { SingleArticleView } from './components/SingleArticleView';
 import { WPAdminDashboardView } from './components/WPAdminDashboardView';
 import { AdminAuthModal } from './components/AdminAuthModal';
+import { MagentoStorefrontView } from './components/MagentoStorefrontView';
+import { MagentoCartDrawer } from './components/MagentoCartDrawer';
+import { OrderTrackingView } from './components/OrderTrackingView';
 
-type ViewMode = 'portal' | 'single' | 'wp-admin';
+type ViewMode = 'storefront' | 'order-tracking' | 'portal' | 'single' | 'wp-admin';
 
 export default function App() {
-  const [viewMode, setViewMode] = useState<ViewMode>('portal');
+  const [viewMode, setViewMode] = useState<ViewMode>('storefront');
   const [posts, setPosts] = useState<WPPost[]>(INITIAL_POSTS);
   const [dataSource, setDataSource] = useState<string>('D1_DATABASE');
   const [categories, setCategories] = useState<WPTerm[]>(
@@ -34,6 +49,37 @@ export default function App() {
   const [comments, setComments] = useState<WPComment[]>(INITIAL_COMMENTS);
   const [mediaList, setMediaList] = useState<WPMediaItem[]>(INITIAL_MEDIA);
   const [siteOptions, setSiteOptions] = useState<WPSiteOptions>(INITIAL_SITE_OPTIONS);
+
+  // Magento Headless Commerce State
+  const [magentoProducts, setMagentoProducts] = useState<MagentoProduct[]>(
+    INITIAL_MAGENTO_PRODUCTS
+  );
+  const [magentoCategories, setMagentoCategories] = useState<MagentoCategory[]>(
+    INITIAL_MAGENTO_CATEGORIES
+  );
+  const [magentoCoupons, setMagentoCoupons] = useState<MagentoCoupon[]>(
+    INITIAL_MAGENTO_COUPONS
+  );
+  const [catalogSource, setCatalogSource] = useState<string>('D1_MAGENTO_CATALOG');
+  const [magentoOrders, setMagentoOrders] = useState<MagentoOrder[]>(INITIAL_MAGENTO_ORDERS);
+  const [magentoSyncLogs, setMagentoSyncLogs] = useState<MagentoSyncLog[]>(INITIAL_SYNC_LOGS);
+  const [trackingQuery, setTrackingQuery] = useState<string>('AUR-2026-8801');
+
+  // Magento Shopping Cart State
+  const [cartId, setCartId] = useState<string>('m2-cart-edge');
+  const [cartItems, setCartItems] = useState<MagentoCartItem[]>(() => [
+    {
+      sku: INITIAL_MAGENTO_PRODUCTS[0].sku,
+      name: INITIAL_MAGENTO_PRODUCTS[0].name,
+      price: INITIAL_MAGENTO_PRODUCTS[0].price,
+      original_price: INITIAL_MAGENTO_PRODUCTS[0].original_price,
+      qty: 1,
+      image_url: INITIAL_MAGENTO_PRODUCTS[0].image_url,
+      category_name: INITIAL_MAGENTO_PRODUCTS[0].category_name,
+    },
+  ]);
+  const [appliedCoupon, setAppliedCoupon] = useState<string | null>('ATELIER15');
+  const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
 
   // Filtering & Active Single Post state
   const [selectedCategory, setSelectedCategory] = useState<string>('');
@@ -55,10 +101,12 @@ export default function App() {
 
   const fetchPublicContent = useCallback(async () => {
     try {
-      const [postsRes, taxRes, settingsRes] = await Promise.all([
+      const [postsRes, taxRes, settingsRes, magProdRes, magCatRes] = await Promise.all([
         fetch('/api/wp/posts?post_type=all&limit=50'),
         fetch('/api/wp/taxonomies'),
         fetch('/api/wp/settings'),
+        fetch('/api/magento/products'),
+        fetch('/api/magento/categories'),
       ]);
 
       if (postsRes.ok) {
@@ -81,16 +129,34 @@ export default function App() {
           setSiteOptions(sJson.data);
         }
       }
+
+      if (magProdRes.ok) {
+        const mJson = await magProdRes.json();
+        if (Array.isArray(mJson.data) && mJson.data.length > 0) {
+          setMagentoProducts(mJson.data);
+          setCatalogSource(mJson.source || 'D1_MAGENTO_CATALOG');
+        }
+        if (Array.isArray(mJson.coupons) && mJson.coupons.length > 0) {
+          setMagentoCoupons(mJson.coupons);
+        }
+      }
+
+      if (magCatRes.ok) {
+        const cJson = await magCatRes.json();
+        if (Array.isArray(cJson.data) && cJson.data.length > 0) {
+          setMagentoCategories(cJson.data);
+        }
+      }
     } catch {
-      // Automatic Rich Mock Fallback (6+ Vietnamese posts, 4 categories, dynamic menu)
+      // Automatic Rich Mock Fallback
     }
   }, []);
 
-  const fetchAdminData = useCallback(
-    async (token: string | null) => {
-      if (!token) return;
-      try {
-        const [admPostsRes, admCommentsRes, admMediaRes] = await Promise.all([
+  const fetchAdminData = useCallback(async (token: string | null) => {
+    if (!token) return;
+    try {
+      const [admPostsRes, admCommentsRes, admMediaRes, admOrdersRes, admLogsRes] =
+        await Promise.all([
           fetch('/api/admin/posts', {
             headers: { Authorization: `Bearer ${token}` },
           }),
@@ -100,26 +166,38 @@ export default function App() {
           fetch('/api/admin/media', {
             headers: { Authorization: `Bearer ${token}` },
           }),
+          fetch('/api/admin/orders', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch('/api/admin/sync-logs', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
         ]);
 
-        if (admPostsRes.ok) {
-          const json = await admPostsRes.json();
-          if (Array.isArray(json.data)) setPosts(json.data);
-        }
-        if (admCommentsRes.ok) {
-          const json = await admCommentsRes.json();
-          if (Array.isArray(json.data)) setComments(json.data);
-        }
-        if (admMediaRes.ok) {
-          const json = await admMediaRes.json();
-          if (Array.isArray(json.data)) setMediaList(json.data);
-        }
-      } catch {
-        // Fallback to seed admin collections
+      if (admPostsRes.ok) {
+        const json = await admPostsRes.json();
+        if (Array.isArray(json.data)) setPosts(json.data);
       }
-    },
-    []
-  );
+      if (admCommentsRes.ok) {
+        const json = await admCommentsRes.json();
+        if (Array.isArray(json.data)) setComments(json.data);
+      }
+      if (admMediaRes.ok) {
+        const json = await admMediaRes.json();
+        if (Array.isArray(json.data)) setMediaList(json.data);
+      }
+      if (admOrdersRes.ok) {
+        const json = await admOrdersRes.json();
+        if (Array.isArray(json.data)) setMagentoOrders(json.data);
+      }
+      if (admLogsRes.ok) {
+        const json = await admLogsRes.json();
+        if (Array.isArray(json.data)) setMagentoSyncLogs(json.data);
+      }
+    } catch {
+      // Fallback to seed admin collections
+    }
+  }, []);
 
   const refreshAll = useCallback(async () => {
     await fetchPublicContent();
@@ -130,7 +208,57 @@ export default function App() {
 
   useEffect(() => {
     refreshAll();
+    // Initialize anonymous Magento cart ID in KV
+    fetch('/api/magento/cart', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json?.data?.cart_id) {
+          setCartId(json.data.cart_id);
+        }
+      })
+      .catch(() => {});
   }, [refreshAll]);
+
+  const handleAddToCart = (product: MagentoProduct, qty = 1) => {
+    setCartItems((prev) => {
+      const existing = prev.find((item) => item.sku === product.sku);
+      if (existing) {
+        return prev.map((item) =>
+          item.sku === product.sku ? { ...item, qty: item.qty + qty } : item
+        );
+      }
+      return [
+        ...prev,
+        {
+          sku: product.sku,
+          name: product.name,
+          price: product.price,
+          original_price: product.original_price,
+          qty,
+          image_url: product.image_url,
+          category_name: product.category_name,
+        },
+      ];
+    });
+  };
+
+  const handleUpdateCartQty = (sku: string, nextQty: number) => {
+    if (nextQty <= 0) {
+      setCartItems((prev) => prev.filter((item) => item.sku !== sku));
+      return;
+    }
+    setCartItems((prev) =>
+      prev.map((item) => (item.sku === sku ? { ...item, qty: nextQty } : item))
+    );
+  };
+
+  const handleRemoveCartItem = (sku: string) => {
+    setCartItems((prev) => prev.filter((item) => item.sku !== sku));
+  };
 
   const handleOpenPostBySlug = async (slug: string) => {
     try {
@@ -207,7 +335,7 @@ export default function App() {
     return true;
   });
 
-  const navMenuItems = (siteOptions.navigation_menu || []).slice(0, 5);
+  const totalCartItems = cartItems.reduce((sum, item) => sum + item.qty, 0);
 
   return (
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-stone-900">
@@ -216,63 +344,103 @@ export default function App() {
         <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-8 px-6 py-4">
           {/* Zone 1: Single text element wordmark */}
           <a
-            href="#home"
+            href="#storefront"
             onClick={(e) => {
               e.preventDefault();
-              setSelectedCategory('');
-              setSelectedTag('');
-              setSearchQuery('');
-              setViewMode('portal');
+              setViewMode('storefront');
             }}
             className="text-xl font-serif-display font-bold tracking-tight text-stone-900 whitespace-nowrap shrink-0"
           >
             {siteOptions.site_title}
           </a>
 
-          {/* Zone 2: 4–5 concise single-line text navigation links from options */}
+          {/* Zone 2: 4–5 concise single-line text navigation links */}
           <nav
             aria-label="Điều hướng chính"
             className="flex items-center gap-6 text-sm font-medium text-stone-600 overflow-x-auto"
           >
-            {navMenuItems.map((item, idx) => {
-              const isCurrent =
-                (viewMode === 'portal' &&
-                  item.type === 'home' &&
-                  !selectedCategory &&
-                  !selectedTag) ||
-                (viewMode === 'portal' &&
-                  item.type === 'category' &&
-                  selectedCategory === item.slug) ||
-                (viewMode === 'single' && activePost?.slug === item.slug);
+            <a
+              href="#cua-hang-magento"
+              onClick={(e) => {
+                e.preventDefault();
+                setViewMode('storefront');
+              }}
+              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                viewMode === 'storefront'
+                  ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
+                  : 'hover:text-stone-900'
+              }`}
+            >
+              Cửa Hàng Magento
+            </a>
 
-              return (
-                <a
-                  key={idx}
-                  href={`#${item.slug}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    handleNavMenuClick(item);
-                  }}
-                  className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                    isCurrent
-                      ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
-                      : 'hover:text-stone-900'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
+            <a
+              href="#tra-cuu-don-hang"
+              onClick={(e) => {
+                e.preventDefault();
+                setViewMode('order-tracking');
+              }}
+              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                viewMode === 'order-tracking'
+                  ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
+                  : 'hover:text-stone-900'
+              }`}
+            >
+              Tra Cứu Đơn Hàng
+            </a>
+
+            <a
+              href="#tap-chi-cms"
+              onClick={(e) => {
+                e.preventDefault();
+                handleNavMenuClick({ label: 'Tạp Chí CMS', slug: '/', type: 'home' });
+              }}
+              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                viewMode === 'portal'
+                  ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
+                  : 'hover:text-stone-900'
+              }`}
+            >
+              Tạp Chí (WordPress CMS)
+            </a>
+
+            <a
+              href="#ve-chung-toi"
+              onClick={(e) => {
+                e.preventDefault();
+                handleOpenPostBySlug('ve-chung-toi');
+              }}
+              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                viewMode === 'single' && activePost?.slug === 've-chung-toi'
+                  ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
+                  : 'hover:text-stone-900'
+              }`}
+            >
+              Về Chúng Tôi
+            </a>
           </nav>
 
-          {/* Zone 3: 1 primary action button (Quản trị WP-Admin) */}
-          <div className="flex items-center shrink-0">
+          {/* Zone 3: Cart Trigger & Primary Admin Action */}
+          <div className="flex items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => setIsCartOpen(true)}
+              aria-label="Mở giỏ hàng Magento"
+              className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-stone-300 bg-white hover:border-stone-900 text-stone-900 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
+            >
+              <ShoppingBag className="w-3.5 h-3.5 text-amber-900" />
+              <span>Giỏ hàng</span>
+              <span className="px-1.5 py-0.2 rounded bg-stone-900 text-amber-300 font-mono-tabular text-[11px]">
+                {totalCartItems}
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => {
                 if (adminToken) {
                   setAdminInitialEditPost(null);
-                  setViewMode(viewMode === 'wp-admin' ? 'portal' : 'wp-admin');
+                  setViewMode(viewMode === 'wp-admin' ? 'storefront' : 'wp-admin');
                 } else {
                   setIsAdminModalOpen(true);
                 }
@@ -286,9 +454,9 @@ export default function App() {
               }`}
             >
               {viewMode === 'wp-admin'
-                ? 'Xem Trang Độc Giả'
+                ? 'Xem Cửa Hàng'
                 : adminToken
-                ? 'Quản trị WP-Admin'
+                ? 'Quản trị CMS & Magento'
                 : 'Quản trị (Admin)'}
             </button>
           </div>
@@ -297,6 +465,26 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1">
+        {viewMode === 'storefront' && (
+          <MagentoStorefrontView
+            products={magentoProducts}
+            categories={magentoCategories}
+            coupons={magentoCoupons}
+            catalogSource={catalogSource}
+            onAddToCart={handleAddToCart}
+            onOpenOrderTracking={() => setViewMode('order-tracking')}
+            onOpenJournal={() => setViewMode('portal')}
+          />
+        )}
+
+        {viewMode === 'order-tracking' && (
+          <OrderTrackingView
+            initialQuery={trackingQuery}
+            fallbackOrders={magentoOrders}
+            onBackToStore={() => setViewMode('storefront')}
+          />
+        )}
+
         {viewMode === 'portal' && (
           <PublicPortalView
             posts={filteredPosts}
@@ -347,6 +535,10 @@ export default function App() {
             comments={comments}
             mediaList={mediaList}
             siteOptions={siteOptions}
+            orders={magentoOrders}
+            products={magentoProducts}
+            syncLogs={magentoSyncLogs}
+            initialSection="magento-orders"
             initialEditPost={adminInitialEditPost}
             onRefreshAll={refreshAll}
             onViewPostInPublic={handleOpenPostBySlug}
@@ -354,11 +546,11 @@ export default function App() {
         )}
       </main>
 
-      {/* Editorial Footer */}
+      {/* Editorial & Commerce Footer */}
       <footer className="border-t border-stone-200 bg-[#F3EFEA] py-8 px-6 text-xs text-stone-600">
         <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
-            {siteOptions.site_title} · {siteOptions.site_tagline}
+            {siteOptions.site_title} · Magento Headless Commerce & WordPress Edge CMS (Cloudflare D1 · KV · R2)
           </div>
           <div className="flex items-center gap-4 font-mono-tabular text-stone-500">
             <a href="/sitemap.xml" target="_blank" rel="noreferrer" className="hover:underline">
@@ -374,13 +566,33 @@ export default function App() {
               onClick={() => setIsAdminModalOpen(true)}
               className="hover:text-stone-900 underline"
             >
-              {adminToken ? 'Cấu hình Token' : 'Đăng nhập Admin'}
+              {adminToken ? 'Cấu hình Admin (quocduy240@gmail.com)' : 'Đăng nhập Admin'}
             </button>
           </div>
         </div>
       </footer>
 
-      {/* Admin Token Modal */}
+      {/* Magento Slide-over Cart & Checkout Drawer */}
+      <MagentoCartDrawer
+        isOpen={isCartOpen}
+        onClose={() => setIsCartOpen(false)}
+        cartId={cartId}
+        items={cartItems}
+        coupons={magentoCoupons}
+        appliedCoupon={appliedCoupon}
+        onUpdateQty={handleUpdateCartQty}
+        onRemoveItem={handleRemoveCartItem}
+        onApplyCoupon={setAppliedCoupon}
+        onClearCart={() => setCartItems([])}
+        onOrderCreated={async (orderCode) => {
+          setIsCartOpen(false);
+          setTrackingQuery(orderCode);
+          await refreshAll();
+          setViewMode('order-tracking');
+        }}
+      />
+
+      {/* Admin Gmail + ADMIN_TOKEN Modal */}
       <AdminAuthModal
         isOpen={isAdminModalOpen}
         onClose={() => setIsAdminModalOpen(false)}
@@ -392,9 +604,10 @@ export default function App() {
         }}
         onLogout={() => {
           setAdminToken(null);
-          setViewMode('portal');
+          setViewMode('storefront');
         }}
       />
     </div>
   );
 }
+

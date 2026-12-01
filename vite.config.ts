@@ -6,16 +6,33 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import {
   INITIAL_COMMENTS,
+  INITIAL_MAGENTO_CATEGORIES,
+  INITIAL_MAGENTO_COUPONS,
+  INITIAL_MAGENTO_ORDERS,
+  INITIAL_MAGENTO_PRODUCTS,
   INITIAL_MEDIA,
   INITIAL_POSTS,
   INITIAL_SITE_OPTIONS,
+  INITIAL_SYNC_LOGS,
   INITIAL_TERMS,
 } from './src/data/seedData';
-import { WPComment, WPMediaItem, WPPost, WPSiteOptions, WPTerm } from './src/types';
+import {
+  MagentoCart,
+  MagentoOrder,
+  MagentoProduct,
+  MagentoSyncLog,
+  WPComment,
+  WPMediaItem,
+  WPPost,
+  WPSiteOptions,
+  WPTerm,
+} from './src/types';
 import {
   buildRssXml,
   buildSitemapXml,
+  calculateCartTotals,
   DEFAULT_ADMIN_EMAIL,
+  filterAndSortMagentoProducts,
   generateVietnameseSlug,
   validateAdminCredentials,
 } from './src/utils/wpHelpers';
@@ -27,6 +44,9 @@ export default defineConfig(() => {
   let d1Comments: WPComment[] = [...INITIAL_COMMENTS];
   let d1Media: WPMediaItem[] = [...INITIAL_MEDIA];
   let d1Options: WPSiteOptions = { ...INITIAL_SITE_OPTIONS };
+  let d1MagentoProducts: MagentoProduct[] = [...INITIAL_MAGENTO_PRODUCTS];
+  let d1Orders: MagentoOrder[] = [...INITIAL_MAGENTO_ORDERS];
+  let d1SyncLogs: MagentoSyncLog[] = [...INITIAL_SYNC_LOGS];
 
   const kvStore = new Map<string, string>();
   const r2Store = new Map<string, { buffer: Buffer; contentType: string; etag: string }>();
@@ -157,11 +177,16 @@ export default defineConfig(() => {
                     );
               }
 
-              const isPublicCommentPost = pathname === '/api/wp/comments' && method === 'POST';
+              const isPublicCustomerMutation =
+                (pathname === '/api/wp/comments' && method === 'POST') ||
+                pathname.startsWith('/api/magento/cart') ||
+                (pathname === '/api/orders' && method === 'POST');
+
               const requiresAdmin =
                 pathname.startsWith('/api/admin/') ||
                 pathname === '/api/upload' ||
-                (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCommentPost);
+                pathname === '/api/webhooks/magento' ||
+                (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCustomerMutation);
 
               if (requiresAdmin && !isAuthed) {
                 return sendJson(
@@ -614,6 +639,350 @@ export default defineConfig(() => {
                 };
                 kvStore.clear();
                 return sendJson({ success: true, data: d1Options });
+              }
+
+              // ==============================================================
+              // MAGENTO HEADLESS COMMERCE & SALES MANAGEMENT APIs
+              // ==============================================================
+
+              if (pathname === '/api/magento/categories' && method === 'GET') {
+                const cached = kvStore.get('magento:cache:categories');
+                if (cached) {
+                  return sendJson({ source: 'KV_CACHE', data: JSON.parse(cached) });
+                }
+                const categoriesWithCounts = INITIAL_MAGENTO_CATEGORIES.map((cat) => ({
+                  ...cat,
+                  product_count:
+                    cat.id === 'all'
+                      ? d1MagentoProducts.length
+                      : d1MagentoProducts.filter((p) => p.category_id === cat.id).length,
+                }));
+                kvStore.set('magento:cache:categories', JSON.stringify(categoriesWithCounts));
+                return sendJson({ source: 'MAGENTO_GRAPHQL_EDGE', data: categoriesWithCounts });
+              }
+
+              if (pathname === '/api/magento/products' && method === 'GET') {
+                const search = (url.searchParams.get('search') || '').trim();
+                const categoryId = (url.searchParams.get('category_id') || 'all').trim();
+                const sort = (url.searchParams.get('sort') || 'newest').trim();
+                const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+
+                const cacheKey = `magento:cache:products:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
+                const cached = kvStore.get(cacheKey);
+                if (cached) {
+                  return sendJson({ source: 'KV_CACHE', ...JSON.parse(cached) });
+                }
+
+                const filtered = filterAndSortMagentoProducts(d1MagentoProducts, {
+                  search,
+                  categoryId,
+                  sort,
+                });
+
+                const payload = {
+                  data: filtered,
+                  coupons: INITIAL_MAGENTO_COUPONS,
+                  pagination: { page, total: filtered.length },
+                };
+                kvStore.set(cacheKey, JSON.stringify(payload));
+                return sendJson({ source: 'D1_MAGENTO_CATALOG', ...payload });
+              }
+
+              if (pathname === '/api/magento/cart' && method === 'POST') {
+                const raw = await readRawBody();
+                let body: { cart_id?: string } = {};
+                if (raw.length > 0) {
+                  try {
+                    body = JSON.parse(raw.toString('utf-8'));
+                  } catch {
+                    body = {};
+                  }
+                }
+                const cartId = body.cart_id || `m2-cart-${crypto.randomUUID().slice(0, 8)}`;
+                const existing = kvStore.get(`magento:cart:${cartId}`);
+                if (existing) {
+                  return sendJson({ data: JSON.parse(existing) });
+                }
+                const emptyCart: MagentoCart = {
+                  cart_id: cartId,
+                  items: [],
+                  coupon_code: null,
+                  subtotal_amount: 0,
+                  discount_amount: 0,
+                  total_amount: 0,
+                };
+                kvStore.set(`magento:cart:${cartId}`, JSON.stringify(emptyCart));
+                return sendJson({ data: emptyCart }, 201);
+              }
+
+              if (pathname === '/api/magento/cart/coupon' && method === 'POST') {
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+                const totals = calculateCartTotals(
+                  body.items || [],
+                  body.coupon_code || null,
+                  INITIAL_MAGENTO_COUPONS
+                );
+                if (totals.coupon_error) {
+                  return sendJson(
+                    { success: false, error: totals.coupon_error, ...totals },
+                    400
+                  );
+                }
+                return sendJson({ success: true, ...totals });
+              }
+
+              if (pathname === '/api/orders' && method === 'POST') {
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+
+                if (
+                  !body.customer_name?.trim() ||
+                  !body.customer_phone?.trim() ||
+                  !body.shipping_address?.trim() ||
+                  !Array.isArray(body.items) ||
+                  body.items.length === 0
+                ) {
+                  return sendJson(
+                    { error: 'Vui lòng điền đầy đủ Họ tên, Số điện thoại, Địa chỉ và Sản phẩm.' },
+                    400
+                  );
+                }
+
+                const totals = calculateCartTotals(
+                  body.items,
+                  body.coupon_code,
+                  INITIAL_MAGENTO_COUPONS
+                );
+                const nextId =
+                  d1Orders.length > 0 ? Math.max(...d1Orders.map((o) => o.id)) + 1 : 1;
+                const orderCode = `AUR-2026-${8800 + nextId}`;
+                const nowIso = new Date().toISOString();
+
+                const newOrder: MagentoOrder = {
+                  id: nextId,
+                  order_code: orderCode,
+                  customer_name: String(body.customer_name).trim(),
+                  customer_phone: String(body.customer_phone).trim(),
+                  customer_email: String(body.customer_email || '').trim(),
+                  shipping_address: String(body.shipping_address).trim(),
+                  payment_method: body.payment_method === 'VIETQR' ? 'VIETQR' : 'COD',
+                  coupon_code: totals.applied_coupon,
+                  subtotal_amount: totals.subtotal_amount,
+                  discount_amount: totals.discount_amount,
+                  total_amount: totals.total_amount,
+                  status: 'pending',
+                  items: body.items,
+                  notes: String(body.notes || '').trim(),
+                  created_at: nowIso,
+                  updated_at: nowIso,
+                };
+
+                // Decrement product stock quantities in D1 catalog
+                for (const item of newOrder.items) {
+                  d1MagentoProducts = d1MagentoProducts.map((p) => {
+                    if (p.sku === item.sku) {
+                      const nextQty = Math.max(0, p.stock_qty - item.qty);
+                      return {
+                        ...p,
+                        stock_qty: nextQty,
+                        stock_status: nextQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
+                      };
+                    }
+                    return p;
+                  });
+                }
+
+                d1Orders = [newOrder, ...d1Orders];
+                kvStore.clear();
+
+                return sendJson(
+                  {
+                    success: true,
+                    order_code: orderCode,
+                    total_amount: totals.total_amount,
+                    payment_method: newOrder.payment_method,
+                    data: newOrder,
+                  },
+                  201
+                );
+              }
+
+              if (pathname === '/api/orders/track' && method === 'GET') {
+                const q = (url.searchParams.get('query') || '').trim().toLowerCase();
+                if (!q) {
+                  return sendJson(
+                    { error: 'Vui lòng nhập Mã đơn hàng hoặc Số điện thoại' },
+                    400
+                  );
+                }
+                const matched = d1Orders.filter(
+                  (o) =>
+                    o.order_code.toLowerCase().includes(q) ||
+                    o.customer_phone.toLowerCase().includes(q)
+                );
+                return sendJson({ data: matched });
+              }
+
+              if (pathname === '/api/webhooks/magento' && method === 'POST') {
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+                const sku = String(body.sku || 'ALL-SKUS').trim().toUpperCase();
+                const eventType = String(body.event_type || 'catalog.product.realtime_sync');
+
+                if (body.sku && (body.price !== undefined || body.stock_qty !== undefined)) {
+                  d1MagentoProducts = d1MagentoProducts.map((p) => {
+                    if (p.sku.toUpperCase() === sku) {
+                      const nextQty =
+                        body.stock_qty !== undefined ? Number(body.stock_qty) : p.stock_qty;
+                      const nextPrice =
+                        body.price !== undefined ? Number(body.price) : p.price;
+                      return {
+                        ...p,
+                        price: nextPrice,
+                        stock_qty: nextQty,
+                        stock_status: nextQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
+                      };
+                    }
+                    return p;
+                  });
+                }
+
+                kvStore.clear();
+                const nextLogId =
+                  d1SyncLogs.length > 0 ? Math.max(...d1SyncLogs.map((l) => l.id)) + 1 : 1;
+                const summaryPayload =
+                  body.payload ||
+                  `Magento GraphQL Webhook (${sku}): Đã đồng bộ giá/tồn kho về D1 và xóa toàn bộ KV Edge Cache.`;
+
+                const newLog: MagentoSyncLog = {
+                  id: nextLogId,
+                  event_type: eventType,
+                  sku,
+                  payload: summaryPayload,
+                  cache_purged: true,
+                  created_at: new Date().toISOString(),
+                };
+                d1SyncLogs = [newLog, ...d1SyncLogs];
+
+                return sendJson({
+                  success: true,
+                  sku,
+                  cache_purged: true,
+                  message: summaryPayload,
+                  log: newLog,
+                });
+              }
+
+              if (pathname === '/api/admin/orders' && method === 'GET') {
+                return sendJson({ data: d1Orders });
+              }
+
+              if (pathname === '/api/admin/orders' && method === 'PUT') {
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+                if (!body.order_code || !body.status) {
+                  return sendJson({ error: 'Thiếu mã đơn hàng hoặc trạng thái mới' }, 400);
+                }
+
+                d1Orders = d1Orders.map((o) =>
+                  o.order_code === body.order_code
+                    ? { ...o, status: body.status, updated_at: new Date().toISOString() }
+                    : o
+                );
+                return sendJson({
+                  success: true,
+                  order_code: body.order_code,
+                  status: body.status,
+                });
+              }
+
+              if (pathname === '/api/admin/products' && method === 'POST') {
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+                if (!body.sku?.trim() || !body.name?.trim()) {
+                  return sendJson({ error: 'Vui lòng nhập mã SKU và Tên sản phẩm' }, 400);
+                }
+
+                const sku = String(body.sku).trim().toUpperCase();
+                const stockQty = Number(body.stock_qty ?? 10);
+                const nextId =
+                  d1MagentoProducts.length > 0
+                    ? Math.max(...d1MagentoProducts.map((p) => p.id)) + 1
+                    : 1;
+
+                const newProd: MagentoProduct = {
+                  id: nextId,
+                  sku,
+                  name: String(body.name).trim(),
+                  category_id: String(body.category_id || 'living'),
+                  category_name: String(body.category_name || 'Kiến Trúc & Nội Thất'),
+                  price: Number(body.price || 10000000),
+                  original_price: Number(body.original_price || body.price || 12000000),
+                  stock_qty: stockQty,
+                  stock_status: stockQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
+                  image_url: String(
+                    body.image_url || '/src/assets/images/product_desk_lamp_1796113306639.jpg'
+                  ),
+                  short_description: String(body.short_description || ''),
+                  specs: body.specs || { 'Chất liệu': 'Chế tác thủ công chuẩn Atelier' },
+                  is_new: true,
+                };
+
+                d1MagentoProducts = [newProd, ...d1MagentoProducts];
+                kvStore.clear();
+                return sendJson({ success: true, data: newProd }, 201);
+              }
+
+              if (pathname.startsWith('/api/admin/products/') && method === 'PUT') {
+                const sku = decodeURIComponent(
+                  pathname.replace('/api/admin/products/', '')
+                ).toUpperCase();
+                const raw = await readRawBody();
+                const body = JSON.parse(raw.toString('utf-8') || '{}');
+
+                d1MagentoProducts = d1MagentoProducts.map((p) => {
+                  if (p.sku.toUpperCase() === sku) {
+                    const nextQty =
+                      body.stock_qty !== undefined ? Number(body.stock_qty) : p.stock_qty;
+                    const nextPrice =
+                      body.price !== undefined ? Number(body.price) : p.price;
+                    const nextOriginalPrice =
+                      body.original_price !== undefined
+                        ? Number(body.original_price)
+                        : p.original_price;
+                    return {
+                      ...p,
+                      name: body.name ? String(body.name) : p.name,
+                      price: nextPrice,
+                      original_price: nextOriginalPrice,
+                      stock_qty: nextQty,
+                      stock_status: nextQty > 0 ? 'IN_STOCK' : 'OUT_OF_STOCK',
+                      image_url: body.image_url ? String(body.image_url) : p.image_url,
+                      short_description:
+                        body.short_description !== undefined
+                          ? String(body.short_description)
+                          : p.short_description,
+                    };
+                  }
+                  return p;
+                });
+
+                kvStore.clear();
+                return sendJson({ success: true, sku });
+              }
+
+              if (pathname.startsWith('/api/admin/products/') && method === 'DELETE') {
+                const sku = decodeURIComponent(
+                  pathname.replace('/api/admin/products/', '')
+                ).toUpperCase();
+                d1MagentoProducts = d1MagentoProducts.filter((p) => p.sku.toUpperCase() !== sku);
+                kvStore.clear();
+                return sendJson({ success: true, sku });
+              }
+
+              if (pathname === '/api/admin/sync-logs' && method === 'GET') {
+                return sendJson({ data: d1SyncLogs });
               }
 
               if (pathname.startsWith('/api/files/') && method === 'GET') {

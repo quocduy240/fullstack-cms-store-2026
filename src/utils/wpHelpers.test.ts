@@ -8,8 +8,18 @@ import {
   buildRssXml,
   validateAdminCredentials,
   DEFAULT_ADMIN_EMAIL,
+  calculateCartTotals,
+  calculateDiscountPercent,
+  filterAndSortMagentoProducts,
+  computeSalesAnalytics,
 } from './wpHelpers';
-import { INITIAL_POSTS, INITIAL_SITE_OPTIONS } from '../data/seedData';
+import {
+  INITIAL_POSTS,
+  INITIAL_SITE_OPTIONS,
+  INITIAL_MAGENTO_PRODUCTS,
+  INITIAL_MAGENTO_COUPONS,
+  INITIAL_MAGENTO_ORDERS,
+} from '../data/seedData';
 
 test('generateVietnameseSlug converts Vietnamese diacritics into clean SEO slugs', () => {
   assert.equal(
@@ -79,4 +89,53 @@ test('validateAdminCredentials authenticates quocduy240@gmail.com with ADMIN_TOK
   });
   assert.equal(wrongPass.valid, false);
 });
+
+test('Magento calculateCartTotals & calculateDiscountPercent compute discounts and coupon caps accurately', () => {
+  assert.equal(calculateDiscountPercent(68500000, 76000000), 10);
+
+  const items = [
+    {
+      sku: 'AUR-AUD-002',
+      name: 'Loa Kiểm Âm Phòng Thu Acoustic Reference M1',
+      price: 42900000,
+      original_price: 48000000,
+      qty: 1,
+      image_url: '/img.jpg',
+      category_name: 'Âm Thanh Hi-Res',
+    },
+  ];
+
+  const withAurelia10 = calculateCartTotals(items, 'AURELIA10', INITIAL_MAGENTO_COUPONS);
+  assert.equal(withAurelia10.subtotal_amount, 42900000);
+  assert.equal(withAurelia10.discount_amount, 4290000);
+  assert.equal(withAurelia10.total_amount, 38610000);
+  assert.equal(withAurelia10.applied_coupon, 'AURELIA10');
+
+  // Test invalid coupon
+  const withInvalid = calculateCartTotals(items, 'INVALID99', INITIAL_MAGENTO_COUPONS);
+  assert.equal(withInvalid.discount_amount, 0);
+  assert.equal(Boolean(withInvalid.coupon_error), true);
+});
+
+test('Magento filterAndSortMagentoProducts and computeSalesAnalytics work accurately', () => {
+  const horologyOnly = filterAndSortMagentoProducts(INITIAL_MAGENTO_PRODUCTS, {
+    categoryId: 'horology',
+    sort: 'price_asc',
+  });
+  assert.equal(horologyOnly.length, 3);
+  assert.equal(horologyOnly[0].price <= horologyOnly[1].price, true);
+
+  const skuSearch = filterAndSortMagentoProducts(INITIAL_MAGENTO_PRODUCTS, {
+    search: 'AUR-COF-003',
+  });
+  assert.equal(skuSearch.length, 1);
+  assert.equal(skuSearch[0].sku, 'AUR-COF-003');
+
+  const analytics = computeSalesAnalytics(INITIAL_MAGENTO_ORDERS, INITIAL_MAGENTO_PRODUCTS);
+  assert.equal(analytics.totalOrders, 4);
+  assert.equal(analytics.completedRevenue, 75300000);
+  assert.equal(analytics.totalGmv > 150000000, true);
+  assert.equal(analytics.lowStockCount >= 3, true);
+});
+
 
