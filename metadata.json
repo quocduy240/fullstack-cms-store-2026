@@ -1,0 +1,6 @@
+{
+  "name": "AURELIA // Commerce, CMS & Ledger Suite",
+  "description": "Hệ thống Bán Hàng Đa Kênh chuyên nghiệp tích hợp CMS Sản Phẩm, Quản Lý Đơn Hàng và Sổ Cái Kế Toán trên hạ tầng Cloudflare D1, KV & R2.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
