@@ -41,6 +41,14 @@ import {
   validateAdminCredentials,
   validateMediaUpload,
 } from './src/utils/wpHelpers';
+import {
+  resolveRequestLocale,
+  getApiMessage,
+  localizeCategory,
+  localizeProduct,
+  localizePost,
+  localizeTerm,
+} from './src/i18n/bilingual';
 
 export default defineConfig(() => {
   // In-memory simulation of Cloudflare D1, KV, and R2 for local preview on port 3000
@@ -237,6 +245,13 @@ export default defineConfig(() => {
               // PUBLIC WORDPRESS APIs
               // ==============================================================
 
+              const reqLang = resolveRequestLocale(
+                url.searchParams.get('lang'),
+                typeof req.headers['accept-language'] === 'string'
+                  ? req.headers['accept-language']
+                  : undefined
+              );
+
               if (pathname === '/api/wp/posts' && method === 'GET') {
                 const page = Math.max(1, Number(url.searchParams.get('page') || 1));
                 const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20)));
@@ -245,17 +260,9 @@ export default defineConfig(() => {
                 const search = (url.searchParams.get('search') || '').trim().toLowerCase();
                 const postType = (url.searchParams.get('post_type') || 'post').trim();
 
-                const isDefaultQuery =
-                  page === 1 && !categorySlug && !tagSlug && !search && postType === 'post';
-
-                if (isDefaultQuery) {
-                  const cached = kvStore.get('wp:cache:posts:default');
-                  if (cached) {
-                    return sendJson({ source: 'KV_CACHE', ...JSON.parse(cached) });
-                  }
-                }
-
-                let list = d1Posts.filter((p) => p.status === 'publish');
+                let list = d1Posts
+                  .filter((p) => p.status === 'publish')
+                  .map((p) => localizePost(p, reqLang));
                 if (postType !== 'all') {
                   list = list.filter((p) => p.post_type === postType);
                 }
@@ -278,13 +285,10 @@ export default defineConfig(() => {
                 const totalPages = Math.max(1, Math.ceil(total / limit));
                 const paginated = list.slice((page - 1) * limit, page * limit);
                 const payload = {
+                  locale: reqLang,
                   data: paginated,
                   meta: { total, page, limit, totalPages },
                 };
-
-                if (isDefaultQuery) {
-                  kvStore.set('wp:cache:posts:default', JSON.stringify(payload));
-                }
 
                 return sendJson({ source: 'D1_DATABASE', ...payload });
               }
@@ -293,7 +297,7 @@ export default defineConfig(() => {
                 const slug = decodeURIComponent(pathname.replace('/api/wp/posts/', '').trim());
                 const found = d1Posts.find((p) => p.slug === slug);
                 if (!found) {
-                  return sendJson({ error: 'Không tìm thấy bài viết hoặc trang tĩnh' }, 404);
+                  return sendJson({ error: getApiMessage('post_not_found', reqLang) }, 404);
                 }
 
                 // Increment view_count on D1
@@ -316,22 +320,24 @@ export default defineConfig(() => {
 
                 return sendJson({
                   source: 'D1_DATABASE',
-                  data: found,
+                  locale: reqLang,
+                  data: localizePost(found, reqLang),
                   comments: approvedComments,
-                  related: related.length > 0 ? related : otherPublished.slice(0, 3),
+                  related: (related.length > 0 ? related : otherPublished.slice(0, 3)).map((p) =>
+                    localizePost(p, reqLang)
+                  ),
                 });
               }
 
               if (pathname === '/api/wp/taxonomies' && method === 'GET') {
-                const cached = kvStore.get('wp:cache:taxonomies');
-                if (cached) {
-                  return sendJson({ source: 'KV_CACHE', ...JSON.parse(cached) });
-                }
                 recomputeTermCounts();
-                const categories = d1Terms.filter((t) => t.taxonomy === 'category');
-                const tags = d1Terms.filter((t) => t.taxonomy === 'tag');
-                const payload = { categories, tags };
-                kvStore.set('wp:cache:taxonomies', JSON.stringify(payload));
+                const categories = d1Terms
+                  .filter((t) => t.taxonomy === 'category')
+                  .map((t) => localizeTerm(t, reqLang));
+                const tags = d1Terms
+                  .filter((t) => t.taxonomy === 'tag')
+                  .map((t) => localizeTerm(t, reqLang));
+                const payload = { locale: reqLang, categories, tags };
                 return sendJson({ source: 'D1_DATABASE', ...payload });
               }
 
@@ -695,19 +701,23 @@ export default defineConfig(() => {
               // ==============================================================
 
               if (pathname === '/api/magento/categories' && method === 'GET') {
-                const cached = kvStore.get('magento:cache:categories');
-                if (cached) {
-                  return sendJson({ source: 'KV_CACHE', data: JSON.parse(cached) });
-                }
-                const categoriesWithCounts = INITIAL_MAGENTO_CATEGORIES.map((cat) => ({
-                  ...cat,
-                  product_count:
-                    cat.id === 'all'
-                      ? d1MagentoProducts.length
-                      : d1MagentoProducts.filter((p) => p.category_id === cat.id).length,
-                }));
-                kvStore.set('magento:cache:categories', JSON.stringify(categoriesWithCounts));
-                return sendJson({ source: 'MAGENTO_GRAPHQL_EDGE', data: categoriesWithCounts });
+                const categoriesWithCounts = INITIAL_MAGENTO_CATEGORIES.map((cat) =>
+                  localizeCategory(
+                    {
+                      ...cat,
+                      product_count:
+                        cat.id === 'all'
+                          ? d1MagentoProducts.length
+                          : d1MagentoProducts.filter((p) => p.category_id === cat.id).length,
+                    },
+                    reqLang
+                  )
+                );
+                return sendJson({
+                  source: 'MAGENTO_GRAPHQL_EDGE',
+                  locale: reqLang,
+                  data: categoriesWithCounts,
+                });
               }
 
               if (pathname === '/api/magento/products' && method === 'GET') {
@@ -716,19 +726,21 @@ export default defineConfig(() => {
                 const sort = (url.searchParams.get('sort') || 'newest').trim();
                 const page = Math.max(1, Number(url.searchParams.get('page') || 1));
 
-                const cacheKey = `magento:cache:products:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
+                const cacheKey = `magento:cache:products:${reqLang}:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
                 const cached = kvStore.get(cacheKey);
                 if (cached) {
                   return sendJson({ source: 'KV_CACHE', ...JSON.parse(cached) });
                 }
 
-                const filtered = filterAndSortMagentoProducts(d1MagentoProducts, {
+                const localizedList = d1MagentoProducts.map((p) => localizeProduct(p, reqLang));
+                const filtered = filterAndSortMagentoProducts(localizedList, {
                   search,
                   categoryId,
                   sort,
                 });
 
                 const payload = {
+                  locale: reqLang,
                   data: filtered,
                   coupons: INITIAL_MAGENTO_COUPONS,
                   pagination: { page, total: filtered.length },

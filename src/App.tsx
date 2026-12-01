@@ -1,5 +1,5 @@
-import { useEffect, useState, useCallback } from 'react';
-import { ShoppingBag } from 'lucide-react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
+import { ShoppingBag, Globe, BookOpen } from 'lucide-react';
 import {
   WPPost,
   WPTerm,
@@ -26,6 +26,14 @@ import {
   INITIAL_MAGENTO_ORDERS,
   INITIAL_SYNC_LOGS,
 } from './data/seedData';
+import {
+  AppLanguage,
+  UI_TEXT,
+  localizeProduct,
+  localizeCategory,
+  localizePost,
+  localizeTerm,
+} from './i18n/bilingual';
 import { PublicPortalView } from './components/PublicPortalView';
 import { SingleArticleView } from './components/SingleArticleView';
 import { WPAdminDashboardView } from './components/WPAdminDashboardView';
@@ -33,18 +41,28 @@ import { AdminAuthModal } from './components/AdminAuthModal';
 import { MagentoStorefrontView } from './components/MagentoStorefrontView';
 import { MagentoCartDrawer } from './components/MagentoCartDrawer';
 import { OrderTrackingView } from './components/OrderTrackingView';
+import { ZpdBilingualGuideView } from './components/ZpdBilingualGuideView';
 
-type ViewMode = 'storefront' | 'order-tracking' | 'portal' | 'single' | 'wp-admin';
+type ViewMode =
+  | 'storefront'
+  | 'order-tracking'
+  | 'portal'
+  | 'single'
+  | 'zpd-guide'
+  | 'wp-admin';
 
 export default function App() {
   const [viewMode, setViewMode] = useState<ViewMode>('storefront');
+  const [lang, setLang] = useState<AppLanguage>('vi');
+  const t = UI_TEXT[lang];
+
   const [posts, setPosts] = useState<WPPost[]>(INITIAL_POSTS);
   const [dataSource, setDataSource] = useState<string>('D1_DATABASE');
   const [categories, setCategories] = useState<WPTerm[]>(
-    INITIAL_TERMS.filter((t) => t.taxonomy === 'category')
+    INITIAL_TERMS.filter((term) => term.taxonomy === 'category')
   );
   const [tags, setTags] = useState<WPTerm[]>(
-    INITIAL_TERMS.filter((t) => t.taxonomy === 'tag')
+    INITIAL_TERMS.filter((term) => term.taxonomy === 'tag')
   );
   const [comments, setComments] = useState<WPComment[]>(INITIAL_COMMENTS);
   const [mediaList, setMediaList] = useState<WPMediaItem[]>(INITIAL_MEDIA);
@@ -94,14 +112,22 @@ export default function App() {
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
 
-  const fetchPublicContent = useCallback(async () => {
+  const fetchPublicContent = useCallback(async (activeLocale: AppLanguage = lang) => {
     try {
       const [postsRes, taxRes, settingsRes, magProdRes, magCatRes] = await Promise.all([
-        fetch('/api/wp/posts?post_type=all&limit=50'),
-        fetch('/api/wp/taxonomies'),
-        fetch('/api/wp/settings'),
-        fetch('/api/magento/products'),
-        fetch('/api/magento/categories'),
+        fetch(`/api/wp/posts?post_type=all&limit=50&lang=${activeLocale}`, {
+          headers: { 'Accept-Language': activeLocale },
+        }),
+        fetch(`/api/wp/taxonomies?lang=${activeLocale}`, {
+          headers: { 'Accept-Language': activeLocale },
+        }),
+        fetch(`/api/wp/settings?lang=${activeLocale}`),
+        fetch(`/api/magento/products?lang=${activeLocale}`, {
+          headers: { 'Accept-Language': activeLocale },
+        }),
+        fetch(`/api/magento/categories?lang=${activeLocale}`, {
+          headers: { 'Accept-Language': activeLocale },
+        }),
       ]);
 
       if (postsRes.ok) {
@@ -143,9 +169,9 @@ export default function App() {
         }
       }
     } catch {
-      // Automatic Rich Mock Fallback
+      // Automatic Rich Seed Fallback
     }
-  }, []);
+  }, [lang]);
 
   const fetchAdminData = useCallback(async (token: string | null) => {
     if (!token) return;
@@ -195,11 +221,11 @@ export default function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
-    await fetchPublicContent();
+    await fetchPublicContent(lang);
     if (adminToken) {
       await fetchAdminData(adminToken);
     }
-  }, [fetchPublicContent, fetchAdminData, adminToken]);
+  }, [fetchPublicContent, fetchAdminData, adminToken, lang]);
 
   useEffect(() => {
     refreshAll();
@@ -217,6 +243,28 @@ export default function App() {
       })
       .catch(() => {});
   }, [refreshAll]);
+
+  // Deterministic Bilingual Localization projections for instant VI ⇄ EN switching
+  const localizedProducts = useMemo(
+    () => magentoProducts.map((p) => localizeProduct(p, lang)),
+    [magentoProducts, lang]
+  );
+  const localizedMagentoCategories = useMemo(
+    () => magentoCategories.map((c) => localizeCategory(c, lang)),
+    [magentoCategories, lang]
+  );
+  const localizedPosts = useMemo(
+    () => posts.map((p) => localizePost(p, lang)),
+    [posts, lang]
+  );
+  const localizedWpCategories = useMemo(
+    () => categories.map((c) => localizeTerm(c, lang)),
+    [categories, lang]
+  );
+  const localizedWpTags = useMemo(
+    () => tags.map((tItem) => localizeTerm(tItem, lang)),
+    [tags, lang]
+  );
 
   const handleAddToCart = (product: MagentoProduct, qty = 1) => {
     setCartItems((prev) => {
@@ -257,16 +305,23 @@ export default function App() {
 
   const handleOpenPostBySlug = async (slug: string) => {
     try {
-      const res = await fetch(`/api/wp/posts/${encodeURIComponent(slug)}`);
+      const res = await fetch(
+        `/api/wp/posts/${encodeURIComponent(slug)}?lang=${lang}`,
+        { headers: { 'Accept-Language': lang } }
+      );
       if (res.ok) {
         const json = await res.json();
         if (json.data) {
-          setActivePost(json.data);
+          setActivePost(localizePost(json.data, lang));
           setActivePostComments(Array.isArray(json.comments) ? json.comments : []);
-          setActiveRelatedPosts(Array.isArray(json.related) ? json.related : []);
+          setActiveRelatedPosts(
+            Array.isArray(json.related)
+              ? json.related.map((p: WPPost) => localizePost(p, lang))
+              : []
+          );
           setViewMode('single');
           window.scrollTo({ top: 0, behavior: 'smooth' });
-          await fetchPublicContent();
+          await fetchPublicContent(lang);
           return;
         }
       }
@@ -274,14 +329,16 @@ export default function App() {
       // Fallback to in-memory seed post
     }
 
-    const fallback = posts.find((p) => p.slug === slug);
+    const fallback = localizedPosts.find((p) => p.slug === slug);
     if (fallback) {
       setActivePost({ ...fallback, view_count: fallback.view_count + 1 });
       setActivePostComments(
         comments.filter((c) => c.post_id === fallback.id && c.status === 'approved')
       );
       setActiveRelatedPosts(
-        posts.filter((p) => p.id !== fallback.id && p.post_type === 'post').slice(0, 3)
+        localizedPosts
+          .filter((p) => p.id !== fallback.id && p.post_type === 'post')
+          .slice(0, 3)
       );
       setViewMode('single');
       window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -309,12 +366,12 @@ export default function App() {
   };
 
   // Filtered posts for Portal View
-  const filteredPosts = posts.filter((p) => {
+  const filteredPosts = localizedPosts.filter((p) => {
     if (p.status !== 'publish' || p.post_type !== 'post') return false;
     if (selectedCategory && !p.categories.some((c) => c.slug === selectedCategory)) {
       return false;
     }
-    if (selectedTag && !p.tags.some((t) => t.slug === selectedTag)) {
+    if (selectedTag && !p.tags.some((tItem) => tItem.slug === selectedTag)) {
       return false;
     }
     const q = searchQuery.trim().toLowerCase();
@@ -336,7 +393,7 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-stone-900">
       {/* Strict 3-Zone Top Bar Contract */}
       <header className="sticky top-0 z-40 bg-[#FBF9F5]/95 backdrop-blur-xs border-b border-stone-200">
-        <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-8 px-6 py-4">
+        <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-6 px-6 py-4">
           {/* Zone 1: Single text element wordmark */}
           <a
             href="#storefront"
@@ -349,10 +406,10 @@ export default function App() {
             {siteOptions.site_title}
           </a>
 
-          {/* Zone 2: 4–5 concise single-line text navigation links */}
+          {/* Zone 2: 5 concise single-line text navigation links */}
           <nav
             aria-label="Điều hướng chính"
-            className="flex items-center gap-6 text-sm font-medium text-stone-600 overflow-x-auto"
+            className="flex items-center gap-5 text-sm font-medium text-stone-600 overflow-x-auto"
           >
             <a
               href="#cua-hang-magento"
@@ -366,7 +423,7 @@ export default function App() {
                   : 'hover:text-stone-900'
               }`}
             >
-              Cửa Hàng Magento
+              {t.navStorefront}
             </a>
 
             <a
@@ -381,14 +438,14 @@ export default function App() {
                   : 'hover:text-stone-900'
               }`}
             >
-              Tra Cứu Đơn Hàng
+              {t.navOrderTracking}
             </a>
 
             <a
               href="#tap-chi-cms"
               onClick={(e) => {
                 e.preventDefault();
-                handleNavMenuClick({ label: 'Tạp Chí CMS', slug: '/', type: 'home' });
+                handleNavMenuClick({ label: t.navJournal, slug: '/', type: 'home' });
               }}
               className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
                 viewMode === 'portal'
@@ -396,7 +453,23 @@ export default function App() {
                   : 'hover:text-stone-900'
               }`}
             >
-              Tạp Chí (WordPress CMS)
+              {t.navJournal}
+            </a>
+
+            <a
+              href="#cam-nang-song-ngu-zpd"
+              onClick={(e) => {
+                e.preventDefault();
+                setViewMode('zpd-guide');
+              }}
+              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 flex items-center gap-1.5 ${
+                viewMode === 'zpd-guide'
+                  ? 'text-amber-900 border-b-2 border-amber-900 font-semibold'
+                  : 'hover:text-stone-900'
+              }`}
+            >
+              <BookOpen className="w-3.5 h-3.5 text-amber-800" />
+              <span>{t.navZpdGuide}</span>
             </a>
 
             <a
@@ -411,12 +484,28 @@ export default function App() {
                   : 'hover:text-stone-900'
               }`}
             >
-              Về Chúng Tôi
+              {t.navAbout}
             </a>
           </nav>
 
-          {/* Zone 3: Cart Trigger & Primary Admin Action */}
-          <div className="flex items-center gap-2.5 shrink-0">
+          {/* Zone 3: Bilingual VI/EN Switcher + Cart Trigger & Primary Admin Action */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLang((prev) => (prev === 'vi' ? 'en' : 'vi'))}
+              aria-label="Chuyển đổi ngôn ngữ Song ngữ VI / EN"
+              className="px-2.5 py-2 text-xs font-mono-tabular font-semibold rounded-lg border border-stone-300 bg-white hover:border-stone-900 text-stone-900 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Globe className="w-3.5 h-3.5 text-amber-900" />
+              <span className={lang === 'vi' ? 'text-amber-900 font-bold' : 'text-stone-400'}>
+                VI
+              </span>
+              <span className="text-stone-300">|</span>
+              <span className={lang === 'en' ? 'text-amber-900 font-bold' : 'text-stone-400'}>
+                EN
+              </span>
+            </button>
+
             <button
               type="button"
               onClick={() => setIsCartOpen(true)}
@@ -424,7 +513,7 @@ export default function App() {
               className="px-3.5 py-2 text-xs font-semibold rounded-lg border border-stone-300 bg-white hover:border-stone-900 text-stone-900 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0"
             >
               <ShoppingBag className="w-3.5 h-3.5 text-amber-900" />
-              <span>Giỏ hàng</span>
+              <span>{t.cartButton}</span>
               <span className="px-1.5 py-0.2 rounded bg-stone-900 text-amber-300 font-mono-tabular text-[11px]">
                 {totalCartItems}
               </span>
@@ -449,10 +538,10 @@ export default function App() {
               }`}
             >
               {viewMode === 'wp-admin'
-                ? 'Xem Cửa Hàng'
+                ? t.viewStorefrontBtn
                 : adminToken
-                ? 'Quản trị CMS & Magento'
-                : 'Quản trị (Admin)'}
+                ? t.adminActiveBtn
+                : t.adminLoginBtn}
             </button>
           </div>
         </div>
@@ -462,13 +551,15 @@ export default function App() {
       <main className="flex-1">
         {viewMode === 'storefront' && (
           <MagentoStorefrontView
-            products={magentoProducts}
-            categories={magentoCategories}
+            products={localizedProducts}
+            categories={localizedMagentoCategories}
             coupons={magentoCoupons}
             catalogSource={catalogSource}
+            lang={lang}
             onAddToCart={handleAddToCart}
             onOpenOrderTracking={() => setViewMode('order-tracking')}
             onOpenJournal={() => setViewMode('portal')}
+            onOpenZpdGuide={() => setViewMode('zpd-guide')}
           />
         )}
 
@@ -483,8 +574,8 @@ export default function App() {
         {viewMode === 'portal' && (
           <PublicPortalView
             posts={filteredPosts}
-            categories={categories}
-            tags={tags}
+            categories={localizedWpCategories}
+            tags={localizedWpTags}
             siteOptions={siteOptions}
             dataSource={dataSource}
             selectedCategory={selectedCategory}
@@ -505,10 +596,10 @@ export default function App() {
 
         {viewMode === 'single' && activePost && (
           <SingleArticleView
-            post={activePost}
+            post={localizePost(activePost, lang)}
             comments={activePostComments}
-            relatedPosts={activeRelatedPosts}
-            magentoProducts={magentoProducts}
+            relatedPosts={activeRelatedPosts.map((p) => localizePost(p, lang))}
+            magentoProducts={localizedProducts}
             siteOptions={siteOptions}
             adminToken={adminToken}
             onBack={() => setViewMode('portal')}
@@ -523,17 +614,36 @@ export default function App() {
           />
         )}
 
+        {viewMode === 'zpd-guide' && (
+          <ZpdBilingualGuideView
+            lang={lang}
+            onChangeLang={setLang}
+            onNavigateView={(target) => {
+              if (target === 'wp-admin') {
+                if (adminToken) {
+                  setViewMode('wp-admin');
+                } else {
+                  setIsAdminModalOpen(true);
+                }
+              } else {
+                setViewMode(target);
+              }
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }}
+          />
+        )}
+
         {viewMode === 'wp-admin' && adminToken && (
           <WPAdminDashboardView
             adminToken={adminToken}
-            posts={posts}
-            categories={categories}
-            tags={tags}
+            posts={localizedPosts}
+            categories={localizedWpCategories}
+            tags={localizedWpTags}
             comments={comments}
             mediaList={mediaList}
             siteOptions={siteOptions}
             orders={magentoOrders}
-            products={magentoProducts}
+            products={localizedProducts}
             syncLogs={magentoSyncLogs}
             initialSection="magento-orders"
             initialEditPost={adminInitialEditPost}
@@ -547,9 +657,17 @@ export default function App() {
       <footer className="border-t border-stone-200 bg-[#F3EFEA] py-8 px-6 text-xs text-stone-600">
         <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
-            {siteOptions.site_title} · Magento Headless Commerce & WordPress Edge CMS (Cloudflare D1 · KV · R2)
+            {siteOptions.site_title} · {t.footerTagline}
           </div>
           <div className="flex items-center gap-4 font-mono-tabular text-stone-500">
+            <button
+              type="button"
+              onClick={() => setViewMode('zpd-guide')}
+              className="hover:text-stone-900 underline font-medium text-amber-900"
+            >
+              {t.navZpdGuide}
+            </button>
+            <span>·</span>
             <a href="/sitemap.xml" target="_blank" rel="noreferrer" className="hover:underline">
               Sitemap.xml
             </a>
@@ -563,7 +681,7 @@ export default function App() {
               onClick={() => setIsAdminModalOpen(true)}
               className="hover:text-stone-900 underline"
             >
-              {adminToken ? 'Cấu hình Admin (quocduy240@gmail.com)' : 'Đăng nhập Admin'}
+              {adminToken ? t.footerAdminConfig : t.footerAdminLogin}
             </button>
           </div>
         </div>
@@ -607,4 +725,3 @@ export default function App() {
     </div>
   );
 }
-

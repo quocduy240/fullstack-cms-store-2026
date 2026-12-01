@@ -12,6 +12,7 @@ import {
   Layers,
   ShieldCheck,
   Heart,
+  BookOpen,
 } from 'lucide-react';
 import {
   MagentoCategory,
@@ -19,10 +20,14 @@ import {
   MagentoCoupon,
 } from '../types';
 import {
-  formatVndCurrency,
   calculateDiscountPercent,
   filterAndSortMagentoProducts,
 } from '../utils/wpHelpers';
+import {
+  AppLanguage,
+  UI_TEXT,
+  formatBilingualCurrency,
+} from '../i18n/bilingual';
 import { ResilientImage } from './ResilientImage';
 
 interface MagentoStorefrontViewProps {
@@ -30,9 +35,11 @@ interface MagentoStorefrontViewProps {
   categories: MagentoCategory[];
   coupons: MagentoCoupon[];
   catalogSource: string;
+  lang?: AppLanguage;
   onAddToCart: (product: MagentoProduct, qty?: number) => void;
   onOpenOrderTracking: () => void;
   onOpenJournal: () => void;
+  onOpenZpdGuide?: () => void;
 }
 
 export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
@@ -40,10 +47,13 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
   categories,
   coupons,
   catalogSource,
+  lang = 'vi',
   onAddToCart,
   onOpenOrderTracking,
   onOpenJournal,
+  onOpenZpdGuide,
 }) => {
+  const t = UI_TEXT[lang];
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [rawSearch, setRawSearch] = useState<string>('');
   const [debouncedSearch, setDebouncedSearch] = useState<string>('');
@@ -97,17 +107,17 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
           <div className="lg:col-span-7 p-8 sm:p-10 lg:p-12 flex flex-col justify-between space-y-6">
             <div className="space-y-4">
               <div className="flex flex-wrap items-center gap-3 text-xs font-mono-tabular text-amber-300">
-                <span>MAGENTO 2 HEADLESS GRAPHQL</span>
+                <span>{t.heroBadge}</span>
                 <span>·</span>
-                <span>KV CACHE ({catalogSource})</span>
+                <span>KV ({catalogSource})</span>
                 <span>·</span>
-                <span>D1 OMS & R2 CDN</span>
+                <span>LOCALE: {lang.toUpperCase()}</span>
               </div>
               <h1 className="text-3xl sm:text-4xl lg:text-[42px] font-serif-display font-semibold tracking-tight leading-[1.15] text-white">
-                Tuyển Tập Chế Tác Thủ Công & Không Gian Đương Đại
+                {t.heroTitle}
               </h1>
               <p className="text-sm sm:text-base text-stone-300 max-w-2xl leading-relaxed">
-                Mỗi tác phẩm trong danh mục Aurelia Atelier được đồng bộ thời gian thực từ Magento GraphQL qua bộ nhớ đệm biên Cloudflare KV — từ đồng hồ cơ Titanium cấp độ 5, loa phòng thu nhôm CNC đến máy pha Espresso cần gạt Ý.
+                {t.heroSubtitle}
               </p>
             </div>
 
@@ -115,7 +125,7 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
             <div className="pt-2 space-y-3">
               <div className="text-xs font-mono-tabular uppercase tracking-wider text-stone-400 flex items-center gap-1.5">
                 <Tag className="w-3.5 h-3.5 text-amber-400" />
-                <span>Mã Ưu Đãi Magento Cart Price Rules Đang Áp Dụng:</span>
+                <span>{t.activeCouponsLabel}</span>
               </div>
               <div className="flex flex-wrap items-center gap-2.5">
                 {coupons.map((c) => (
@@ -126,7 +136,9 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                     <span className="font-mono-tabular font-semibold text-amber-300">
                       {c.code}
                     </span>
-                    <span className="text-stone-300">Giảm {c.discount_percent}%</span>
+                    <span className="text-stone-300">
+                      {lang === 'en' ? `Save ${c.discount_percent}%` : `Giảm ${c.discount_percent}%`}
+                    </span>
                   </div>
                 ))}
                 <button
@@ -134,9 +146,19 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                   onClick={onOpenOrderTracking}
                   className="px-3.5 py-1.5 rounded-lg bg-amber-800/40 hover:bg-amber-800/60 border border-amber-600/40 text-xs font-medium text-amber-200 transition-colors flex items-center gap-1"
                 >
-                  <span>Tra cứu đơn hàng D1</span>
+                  <span>{t.trackD1OrderBtn}</span>
                   <ArrowUpRight className="w-3.5 h-3.5" />
                 </button>
+                {onOpenZpdGuide && (
+                  <button
+                    type="button"
+                    onClick={onOpenZpdGuide}
+                    className="px-3.5 py-1.5 rounded-lg bg-emerald-900/50 hover:bg-emerald-800/70 border border-emerald-500/40 text-xs font-medium text-emerald-200 transition-colors flex items-center gap-1.5"
+                  >
+                    <BookOpen className="w-3.5 h-3.5" />
+                    <span>{t.navZpdGuide}</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>
@@ -150,15 +172,15 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
             <div className="absolute inset-0 bg-gradient-to-t from-stone-950/80 via-transparent to-transparent flex items-end p-6">
               <div className="flex items-center justify-between w-full text-xs text-stone-200">
                 <div>
-                  <div className="font-semibold text-white">Showroom & Kho Flagship</div>
-                  <div className="text-stone-300">Bảo hành chính hãng · Thanh toán COD & VietQR</div>
+                  <div className="font-semibold text-white">{t.showroomLabel}</div>
+                  <div className="text-stone-300">{t.showroomSub}</div>
                 </div>
                 <button
                   type="button"
                   onClick={onOpenJournal}
                   className="px-3 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 backdrop-blur-xs text-white font-medium transition-colors"
                 >
-                  Đọc Tạp Chí
+                  {t.readJournalBtn}
                 </button>
               </div>
             </div>
@@ -215,8 +237,8 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                 type="search"
                 value={rawSearch}
                 onChange={(e) => setRawSearch(e.target.value)}
-                placeholder="Tìm tên hoặc SKU (AUR-HOR-001)..."
-                aria-label="Tìm kiếm sản phẩm theo tên hoặc mã SKU"
+                placeholder={t.searchPlaceholder}
+                aria-label={t.searchPlaceholder}
                 className="w-full pl-9 pr-8 py-2 text-xs bg-[#FBF9F5] border border-stone-300 rounded-lg focus:outline-none focus:border-stone-900"
               />
               {rawSearch && (
@@ -244,9 +266,9 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                 aria-label="Sắp xếp sản phẩm"
                 className="px-3 py-2 text-xs font-medium bg-[#FBF9F5] border border-stone-300 rounded-lg focus:outline-none focus:border-stone-900 text-stone-800"
               >
-                <option value="newest">Sắp xếp: Tuyển tập mới nhất</option>
-                <option value="price_asc">Giá: Thấp đến Cao</option>
-                <option value="price_desc">Giá: Cao đến Thấp</option>
+                <option value="newest">{t.sortNewest}</option>
+                <option value="price_asc">{t.sortPriceAsc}</option>
+                <option value="price_desc">{t.sortPriceDesc}</option>
               </select>
             </div>
           </div>
@@ -255,12 +277,13 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
         {/* Active Filter Summary + Quick Stock & Wishlist Toggles */}
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-stone-500 pt-2 border-t border-stone-100">
           <div>
-            Hiển thị <strong className="font-mono-tabular text-stone-900">{displayedProducts.length}</strong> /{' '}
-            <span className="font-mono-tabular">{products.length}</span> sản phẩm chuẩn Magento Headless
+            {t.showingCount}{' '}
+            <strong className="font-mono-tabular text-stone-900">{displayedProducts.length}</strong> /{' '}
+            <span className="font-mono-tabular">{products.length}</span> {t.productsLabel}
             {debouncedSearch && (
               <span>
                 {' '}
-                cho từ khóa <strong className="text-stone-900">"{debouncedSearch}"</strong>
+                — <strong className="text-stone-900">"{debouncedSearch}"</strong>
               </span>
             )}
           </div>
@@ -275,7 +298,7 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
               }`}
             >
               <CheckCircle2 className="w-3 h-3" />
-              <span>Chỉ hiển thị Sẵn hàng</span>
+              <span>{t.filterInStockOnly}</span>
             </button>
             <button
               type="button"
@@ -287,7 +310,9 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
               }`}
             >
               <Heart className="w-3 h-3" />
-              <span>Đã lưu ({wishlistSkus.length})</span>
+              <span>
+                {t.filterSavedWishlist} ({wishlistSkus.length})
+              </span>
             </button>
           </div>
         </div>
@@ -297,10 +322,14 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
       {displayedProducts.length === 0 ? (
         <div className="bg-white border border-stone-200 rounded-xl p-12 text-center space-y-3">
           <p className="text-base font-medium text-stone-800">
-            Không tìm thấy sản phẩm khớp với bộ lọc hiện tại.
+            {lang === 'en'
+              ? 'No products match the active filter criteria.'
+              : 'Không tìm thấy sản phẩm khớp với bộ lọc hiện tại.'}
           </p>
           <p className="text-xs text-stone-500">
-            Hãy thử tìm theo mã SKU (ví dụ: AUR-HOR-001, AUR-COF-003) hoặc chuyển về Tất Cả Tuyển Tập.
+            {lang === 'en'
+              ? 'Try searching by SKU (e.g., AUR-HOR-001, AUR-COF-003) or reset to All Curated Collections.'
+              : 'Hãy thử tìm theo mã SKU (ví dụ: AUR-HOR-001, AUR-COF-003) hoặc chuyển về Tất Cả Tuyển Tập.'}
           </p>
           <button
             type="button"
@@ -308,10 +337,12 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
               setSelectedCategory('all');
               setRawSearch('');
               setDebouncedSearch('');
+              setOnlyInStock(false);
+              setOnlyWishlist(false);
             }}
             className="px-4 py-2 text-xs font-semibold bg-stone-900 text-white rounded-lg hover:bg-stone-800"
           >
-            Xem toàn bộ sản phẩm
+            {lang === 'en' ? 'View All Products' : 'Xem toàn bộ sản phẩm'}
           </button>
         </div>
       ) : (
@@ -355,12 +386,14 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                       {isOutOfStock ? (
                         <span className="px-2.5 py-1 text-[11px] font-mono-tabular font-medium bg-red-950/90 text-red-200 rounded flex items-center gap-1">
                           <XCircle className="w-3 h-3" />
-                          <span>Hết hàng</span>
+                          <span>{t.outOfStock}</span>
                         </span>
                       ) : (
                         <span className="px-2.5 py-1 text-[11px] font-mono-tabular font-medium bg-white/95 text-emerald-900 border border-stone-200 rounded flex items-center gap-1">
                           <CheckCircle2 className="w-3 h-3 text-emerald-700" />
-                          <span>Còn {product.stock_qty}</span>
+                          <span>
+                            {t.inStockPrefix} {product.stock_qty}
+                          </span>
                         </span>
                       )}
                     </div>
@@ -385,7 +418,7 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                       className="absolute bottom-3 right-3 px-2.5 py-1.5 text-xs font-medium bg-white/95 hover:bg-stone-900 text-stone-900 hover:text-white rounded-lg border border-stone-200 transition-colors flex items-center gap-1.5 shadow-xs"
                     >
                       <Eye className="w-3.5 h-3.5" />
-                      <span>Thông số</span>
+                      <span>{t.specsBtn}</span>
                     </button>
                   </div>
 
@@ -413,11 +446,11 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                 <div className="px-5 pb-5 pt-3 border-t border-stone-100 flex items-center justify-between gap-3">
                   <div>
                     <div className="text-base font-mono-tabular font-bold text-stone-900">
-                      {formatVndCurrency(product.price)}
+                      {formatBilingualCurrency(product.price, lang)}
                     </div>
                     {product.original_price > product.price && (
                       <div className="text-xs font-mono-tabular text-stone-400 line-through">
-                        {formatVndCurrency(product.original_price)}
+                        {formatBilingualCurrency(product.original_price, lang)}
                       </div>
                     )}
                   </div>
@@ -437,10 +470,10 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                     <ShoppingBag className="w-3.5 h-3.5" />
                     <span>
                       {isOutOfStock
-                        ? 'Tạm hết hàng'
+                        ? t.outOfStockBtn
                         : isJustAdded
-                        ? 'Đã thêm vào giỏ'
-                        : 'Thêm vào giỏ'}
+                        ? t.addedToCartBtn
+                        : t.addToCartBtn}
                     </span>
                   </button>
                 </div>
@@ -498,11 +531,11 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
 
                   <div className="flex items-baseline gap-3">
                     <span className="text-2xl font-mono-tabular font-bold text-stone-900">
-                      {formatVndCurrency(quickViewProduct.price)}
+                      {formatBilingualCurrency(quickViewProduct.price, lang)}
                     </span>
                     {quickViewProduct.original_price > quickViewProduct.price && (
                       <span className="text-sm font-mono-tabular text-stone-400 line-through">
-                        {formatVndCurrency(quickViewProduct.original_price)}
+                        {formatBilingualCurrency(quickViewProduct.original_price, lang)}
                       </span>
                     )}
                   </div>
@@ -515,7 +548,11 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                   <div className="border-t border-stone-200 pt-3 space-y-2">
                     <div className="text-xs font-semibold text-stone-800 flex items-center gap-1.5">
                       <Layers className="w-3.5 h-3.5 text-amber-900" />
-                      <span>Thông Số Chế Tác Kỹ Thuật</span>
+                      <span>
+                        {lang === 'en'
+                          ? 'Technical Craftsmanship Specifications'
+                          : 'Thông Số Chế Tác Kỹ Thuật'}
+                      </span>
                     </div>
                     <dl className="grid grid-cols-1 gap-1.5 text-xs">
                       {Object.entries(quickViewProduct.specs || {}).map(([k, v]) => (
@@ -536,8 +573,10 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                     <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0" />
                     <span>
                       {quickViewProduct.stock_qty > 0
-                        ? `Sẵn hàng tại kho (${quickViewProduct.stock_qty} sản phẩm)`
-                        : 'Tạm hết hàng'}
+                        ? lang === 'en'
+                          ? `In stock at warehouse (${quickViewProduct.stock_qty} units)`
+                          : `Sẵn hàng tại kho (${quickViewProduct.stock_qty} sản phẩm)`
+                        : t.outOfStockBtn}
                     </span>
                   </div>
 
@@ -551,7 +590,7 @@ export const MagentoStorefrontView: React.FC<MagentoStorefrontViewProps> = ({
                     className="px-5 py-2.5 rounded-lg text-xs font-semibold bg-stone-900 hover:bg-amber-900 disabled:bg-stone-300 text-white transition-colors flex items-center gap-2"
                   >
                     <ShoppingBag className="w-4 h-4" />
-                    <span>Thêm Vào Giỏ Hàng</span>
+                    <span>{t.addToCartBtn}</span>
                   </button>
                 </div>
               </div>

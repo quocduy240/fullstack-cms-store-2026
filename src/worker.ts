@@ -26,6 +26,14 @@ import {
   INITIAL_MAGENTO_PRODUCTS,
   INITIAL_MAGENTO_COUPONS,
 } from './data/seedData';
+import {
+  resolveRequestLocale,
+  getApiMessage,
+  localizeCategory,
+  localizeProduct,
+  localizePost,
+  localizeTerm,
+} from './i18n/bilingual';
 
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
@@ -264,6 +272,10 @@ export default {
     }
 
     if (path.startsWith('/api/')) {
+      const reqLang = resolveRequestLocale(
+        url.searchParams.get('lang'),
+        request.headers.get('Accept-Language')
+      );
       try {
         // 1. Admin Auth Verification (Gmail quocduy240@gmail.com + password from env.ADMIN_TOKEN)
         if (path === '/api/auth/verify' && method === 'POST') {
@@ -292,12 +304,21 @@ export default {
 
           return check.valid
             ? jsonResponse(
-                { success: true, email: check.email, session_token: env.ADMIN_TOKEN },
+                {
+                  success: true,
+                  locale: reqLang,
+                  email: check.email,
+                  session_token: env.ADMIN_TOKEN,
+                },
                 200,
                 request
               )
             : jsonResponse(
-                { success: false, error: check.error || 'Sai thông tin đăng nhập Admin' },
+                {
+                  success: false,
+                  locale: reqLang,
+                  error: check.error || getApiMessage('invalid_admin_login', reqLang),
+                },
                 401,
                 request
               );
@@ -316,7 +337,15 @@ export default {
           (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCustomerMutation);
 
         if (requiresAdmin && !verifyAdminToken(request, env)) {
-          return jsonResponse({ success: false, error: 'Unauthorized: Yêu cầu Bearer ADMIN_TOKEN' }, 401);
+          return jsonResponse(
+            {
+              success: false,
+              locale: reqLang,
+              error: getApiMessage('unauthorized_admin', reqLang),
+            },
+            401,
+            request
+          );
         }
 
         // ====================================================================
@@ -367,14 +396,17 @@ export default {
 
           const total = allPosts.length;
           const totalPages = Math.max(1, Math.ceil(total / limit));
-          const paginated = allPosts.slice((page - 1) * limit, page * limit);
+          const paginated = allPosts
+            .slice((page - 1) * limit, page * limit)
+            .map((p) => localizePost(p, reqLang));
 
           const payload = {
+            locale: reqLang,
             data: paginated,
             meta: { total, page, limit, totalPages },
           };
 
-          if (isDefaultQuery) {
+          if (isDefaultQuery && reqLang === 'vi') {
             ctx.waitUntil(
               env.KV.put('wp:cache:posts:default', JSON.stringify(payload), { expirationTtl: 600 })
             );
@@ -391,7 +423,7 @@ export default {
             .first();
 
           if (!rawPost) {
-            return jsonResponse({ error: 'Không tìm thấy bài viết hoặc trang' }, 404);
+            return jsonResponse({ error: getApiMessage('post_not_found', reqLang) }, 404);
           }
 
           // Increment view_count in D1
@@ -423,30 +455,34 @@ export default {
 
           return jsonResponse({
             source: 'D1_DATABASE',
-            data: post,
+            locale: reqLang,
+            data: localizePost(post, reqLang),
             comments,
-            related: related.length > 0 ? related : candidates.slice(0, 3),
+            related: (related.length > 0 ? related : candidates.slice(0, 3)).map((p) =>
+              localizePost(p, reqLang)
+            ),
           });
         }
 
         // GET /api/wp/taxonomies
         if (path === '/api/wp/taxonomies' && method === 'GET') {
-          const cached = await env.KV.get('wp:cache:taxonomies', 'json');
-          if (cached) {
-            return jsonResponse({ source: 'KV_CACHE', ...(cached as Record<string, unknown>) });
-          }
-
           const { results: terms } = await env.DB.prepare(
             'SELECT t.*, COUNT(pt.post_id) as count FROM terms t LEFT JOIN post_terms pt ON t.id = pt.term_id GROUP BY t.id ORDER BY t.id ASC'
           ).all<WPTerm>();
 
-          const categories = terms.filter((t) => t.taxonomy === 'category');
-          const tags = terms.filter((t) => t.taxonomy === 'tag');
-          const payload = { categories, tags };
+          const categories = terms
+            .filter((t) => t.taxonomy === 'category')
+            .map((t) => localizeTerm(t, reqLang));
+          const tags = terms
+            .filter((t) => t.taxonomy === 'tag')
+            .map((t) => localizeTerm(t, reqLang));
+          const payload = { locale: reqLang, categories, tags };
 
-          ctx.waitUntil(
-            env.KV.put('wp:cache:taxonomies', JSON.stringify(payload), { expirationTtl: 600 })
-          );
+          if (reqLang === 'vi') {
+            ctx.waitUntil(
+              env.KV.put('wp:cache:taxonomies', JSON.stringify(payload), { expirationTtl: 600 })
+            );
+          }
           return jsonResponse({ source: 'D1_DATABASE', ...payload });
         }
 
@@ -821,14 +857,14 @@ export default {
 
         // GET /api/magento/categories
         if (path === '/api/magento/categories' && method === 'GET') {
-          const cached = await env.KV.get('magento:cache:categories', 'json');
-          if (cached) {
-            return jsonResponse({ source: 'KV_CACHE', data: cached });
-          }
-          await env.KV.put('magento:cache:categories', JSON.stringify(INITIAL_MAGENTO_CATEGORIES), {
-            expirationTtl: 600,
+          const localizedCats = INITIAL_MAGENTO_CATEGORIES.map((c) =>
+            localizeCategory(c, reqLang)
+          );
+          return jsonResponse({
+            source: 'MAGENTO_GRAPHQL_EDGE',
+            locale: reqLang,
+            data: localizedCats,
           });
-          return jsonResponse({ source: 'MAGENTO_GRAPHQL_EDGE', data: INITIAL_MAGENTO_CATEGORIES });
         }
 
         // GET /api/magento/products
@@ -838,7 +874,7 @@ export default {
           const sort = (url.searchParams.get('sort') || 'newest').trim();
           const page = Math.max(1, Number(url.searchParams.get('page') || 1));
 
-          const cacheKey = `magento:cache:products:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
+          const cacheKey = `magento:cache:products:${reqLang}:${categoryId}:${sort}:${search.toLowerCase()}:${page}`;
           const cached = await env.KV.get(cacheKey, 'json');
           if (cached) {
             return jsonResponse({ source: 'KV_CACHE', ...(cached as Record<string, unknown>) });
@@ -870,13 +906,15 @@ export default {
             // Use INITIAL_MAGENTO_PRODUCTS if table not initialized yet
           }
 
-          const filtered = filterAndSortMagentoProducts(products, {
+          const localizedProducts = products.map((p) => localizeProduct(p, reqLang));
+          const filtered = filterAndSortMagentoProducts(localizedProducts, {
             search,
             categoryId,
             sort,
           });
 
           const payload = {
+            locale: reqLang,
             data: filtered,
             coupons: INITIAL_MAGENTO_COUPONS,
             pagination: { page, total: filtered.length },

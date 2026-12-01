@@ -28,6 +28,15 @@ import {
   INITIAL_MAGENTO_COUPONS,
   INITIAL_MAGENTO_ORDERS,
 } from '../data/seedData';
+import {
+  resolveRequestLocale,
+  localizeProduct,
+  localizePost,
+  formatBilingualCurrency,
+  getApiMessage,
+  ZPD_SCAFFOLDING_MODULES,
+  ZPD_MASTERY_QUIZ,
+} from '../i18n/bilingual';
 
 test('generateVietnameseSlug converts Vietnamese diacritics into clean SEO slugs', () => {
   assert.equal(
@@ -247,4 +256,31 @@ test('Upgrade: buildOrdersAccountingCsv exports accounting ledger and blocks CSV
   assert.equal(csv.includes('"Mã Đơn Hàng"'), true);
   assert.equal(csv.includes('"AUR-2026-8801"'), true);
 });
+
+test('Bilingual & ZPD Pedagogy: resolveRequestLocale, localizeProduct/Post, and 4-Stage ZPD Scaffolding work accurately', () => {
+  assert.equal(resolveRequestLocale('en', null), 'en');
+  assert.equal(resolveRequestLocale(null, 'en-US,en;q=0.9'), 'en');
+  assert.equal(resolveRequestLocale(null, 'vi-VN'), 'vi');
+
+  const enWatch = localizeProduct(INITIAL_MAGENTO_PRODUCTS[0], 'en');
+  assert.equal(enWatch.name.includes('Calibre 89'), true);
+  assert.equal(enWatch.category_name, 'Horology & Craft');
+
+  const enPost = localizePost(INITIAL_POSTS[0], 'en');
+  assert.equal(enPost.title.includes('Travertine'), true);
+
+  const dualCurrency = formatBilingualCurrency(68500000, 'en');
+  assert.equal(dualCurrency.includes('$'), true);
+
+  assert.equal(
+    getApiMessage('unauthorized_admin', 'en').includes('Unauthorized'),
+    true
+  );
+
+  // Verify 4 ZPD Stages and Quiz structure
+  assert.equal(ZPD_SCAFFOLDING_MODULES.length, 4);
+  assert.equal(ZPD_SCAFFOLDING_MODULES[0].steps.length >= 2, true);
+  assert.equal(ZPD_MASTERY_QUIZ.length, 3);
+});
+
 
