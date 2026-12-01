@@ -28,8 +28,37 @@ export function generateVietnameseSlug(input: string): string {
 }
 
 /**
+ * Deterministically sanitize untrusted or editorial HTML to prevent Stored/Reflected XSS.
+ * - Strips executable/embedded tags (<script>, <iframe>, <object>, <embed>, <form>, <style>, <svg>, <link>, <meta>, <base>)
+ * - Removes inline event handlers (on*=)
+ * - Neutralizes dangerous URI schemes (javascript:, vbscript:, data:text/html)
+ */
+export function sanitizeEditorialHtml(rawHtml: string): string {
+  if (!rawHtml) return '';
+
+  return rawHtml
+    // 1. Remove paired dangerous tags and their inner content
+    .replace(
+      /<\s*(script|iframe|object|embed|form|style|svg|math|applet|frame|frameset)\b[^>]*>[\s\S]*?<\s*\/\s*\1\s*>/gi,
+      ''
+    )
+    // 2. Remove self-closing or unclosed dangerous tags
+    .replace(
+      /<\s*\/?\s*(script|iframe|object|embed|form|style|svg|math|applet|frame|frameset|link|meta|base|input|button|textarea|select)\b[^>]*>/gi,
+      ''
+    )
+    // 3. Strip inline DOM event handlers (e.g., onerror=, onclick=, onload=)
+    .replace(/\s+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    // 4. Neutralize javascript:, vbscript:, and data: protocols in href/src/action/xlink:href
+    .replace(
+      /(\b(?:href|src|action|formaction|poster|data)\s*=\s*["']?)\s*(?:javascript|vbscript|data)\s*:[^"'\s>]*/gi,
+      '$1#blocked-unsafe-url'
+    );
+}
+
+/**
  * Parse H2 and H3 headings from HTML or Markdown content to build an automatic Table of Contents,
- * and inject deterministic anchor IDs into HTML headings.
+ * sanitize HTML against XSS, and inject deterministic anchor IDs into HTML headings.
  */
 export function extractTableOfContents(rawContent: string): {
   headings: TocHeading[];
@@ -40,8 +69,9 @@ export function extractTableOfContents(rawContent: string): {
     return { headings, annotatedHtml: '' };
   }
 
+  const cleanHtml = sanitizeEditorialHtml(rawContent);
   let counter = 0;
-  const annotatedHtml = rawContent.replace(
+  const annotatedHtml = cleanHtml.replace(
     /<h([23])(?:\s+[^>]*)?>([\s\S]*?)<\/h\1>/gi,
     (_fullMatch, levelStr, innerHtml) => {
       counter += 1;
@@ -241,6 +271,54 @@ export function validateAdminCredentials(params: {
   return { valid: true, email: allowedEmail };
 }
 
+/**
+ * Validate uploaded media file against an explicit raster image MIME/extension allowlist
+ * and a 5MB size cap to block SVG/HTML stored XSS and oversized DoS payloads.
+ */
+const ALLOWED_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
+const ALLOWED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif']);
+const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5 MB
+
+export function validateMediaUpload(params: {
+  fileName: string;
+  mimeType: string;
+  byteLength: number;
+}): { valid: boolean; safeExt: string; safeName: string; error?: string } {
+  const rawName = (params.fileName || '').trim();
+  const mime = (params.mimeType || '').trim().toLowerCase();
+  const ext = (rawName.split('.').pop() || '').trim().toLowerCase();
+
+  if (!rawName || params.byteLength <= 0) {
+    return { valid: false, safeExt: 'jpg', safeName: 'upload.jpg', error: 'File tải lên trống hoặc không hợp lệ.' };
+  }
+
+  if (params.byteLength > MAX_UPLOAD_BYTES) {
+    return {
+      valid: false,
+      safeExt: 'jpg',
+      safeName: 'upload.jpg',
+      error: 'Dung lượng file vượt quá giới hạn bảo mật 5MB.',
+    };
+  }
+
+  if (!ALLOWED_IMAGE_MIMES.has(mime) || !ALLOWED_IMAGE_EXTS.has(ext)) {
+    return {
+      valid: false,
+      safeExt: 'jpg',
+      safeName: 'upload.jpg',
+      error: 'Chỉ chấp nhận định dạng ảnh an toàn (JPG, PNG, WEBP, GIF). Từ chối SVG/HTML/Script.',
+    };
+  }
+
+  const baseSlug =
+    generateVietnameseSlug(rawName.replace(/\.[^.]+$/, '')) || `media-${Date.now()}`;
+  return {
+    valid: true,
+    safeExt: ext === 'jpeg' ? 'jpg' : ext,
+    safeName: `${baseSlug}.${ext === 'jpeg' ? 'jpg' : ext}`,
+  };
+}
+
 // ============================================================================
 // MAGENTO HEADLESS COMMERCE & SALES ANALYTICS PURE LOGIC
 // ============================================================================
@@ -255,6 +333,123 @@ export function calculateDiscountPercent(price: number, originalPrice: number): 
   return Math.round(((originalPrice - price) / originalPrice) * 100);
 }
 
+/**
+ * Server-Side Authoritative Order Item Resolution:
+ * Looks up each requested SKU in the server's D1 catalog, enforces positive integer quantities
+ * and stock availability, and overwrites any client-supplied price with the authoritative D1 price.
+ */
+export function resolveAuthoritativeOrderItems(
+  requestedItems: Array<{ sku?: string; qty?: number }>,
+  catalogProducts: MagentoProduct[]
+): {
+  valid: boolean;
+  items: MagentoCartItem[];
+  error?: string;
+} {
+  if (!Array.isArray(requestedItems) || requestedItems.length === 0) {
+    return { valid: false, items: [], error: 'Giỏ hàng không có sản phẩm nào.' };
+  }
+
+  const catalogBySku = new Map<string, MagentoProduct>();
+  for (const prod of catalogProducts) {
+    catalogBySku.set(prod.sku.toUpperCase(), prod);
+  }
+
+  const resolved: MagentoCartItem[] = [];
+
+  for (const reqItem of requestedItems) {
+    const sku = String(reqItem?.sku || '').trim().toUpperCase();
+    const qty = Number(reqItem?.qty);
+
+    if (!sku || !Number.isInteger(qty) || qty < 1 || qty > 50) {
+      return {
+        valid: false,
+        items: [],
+        error: `Số lượng sản phẩm không hợp lệ cho mã SKU "${sku || 'UNKNOWN'}" (yêu cầu số nguyên từ 1 đến 50).`,
+      };
+    }
+
+    const catalogProd = catalogBySku.get(sku);
+    if (!catalogProd) {
+      return {
+        valid: false,
+        items: [],
+        error: `Mã sản phẩm SKU "${sku}" không tồn tại trên hệ thống D1.`,
+      };
+    }
+
+    if (catalogProd.stock_status === 'OUT_OF_STOCK' || catalogProd.stock_qty < qty) {
+      return {
+        valid: false,
+        items: [],
+        error: `Sản phẩm "${catalogProd.name}" (${sku}) không đủ tồn kho (còn ${catalogProd.stock_qty} sản phẩm).`,
+      };
+    }
+
+    resolved.push({
+      sku: catalogProd.sku,
+      name: catalogProd.name,
+      price: catalogProd.price,
+      original_price: catalogProd.original_price,
+      qty,
+      image_url: catalogProd.image_url,
+      category_name: catalogProd.category_name,
+    });
+  }
+
+  return { valid: true, items: resolved };
+}
+
+/**
+ * Prevent BOLA / IDOR substring enumeration on public order tracking (`GET /api/orders/track`)
+ * and mask sensitive customer PII on unauthenticated public lookup responses.
+ */
+export function isValidOrderTrackingQuery(rawQuery: string): boolean {
+  const clean = (rawQuery || '').trim();
+  if (!clean) return false;
+  const isOrderCode = /^AUR-\d{4}-\d{4,}$/i.test(clean);
+  const normalizedPhone = clean.replace(/[\s.-]/g, '');
+  const isFullPhone = /^0\d{8,10}$/.test(normalizedPhone);
+  return isOrderCode || isFullPhone;
+}
+
+export function maskOrderPiiForPublicTracking(order: MagentoOrder): MagentoOrder {
+  const phone = (order.customer_phone || '').trim();
+  const maskedPhone =
+    phone.length >= 7 ? `${phone.slice(0, 3)}****${phone.slice(-3)}` : phone;
+
+  const email = (order.customer_email || '').trim();
+  const maskedEmail = email.includes('@')
+    ? `${email.slice(0, 2)}***@${email.split('@')[1]}`
+    : '';
+
+  return {
+    ...order,
+    customer_phone: maskedPhone,
+    customer_email: maskedEmail,
+  };
+}
+
+export function filterAndMaskPublicTrackedOrders(
+  orders: MagentoOrder[],
+  rawQuery: string
+): MagentoOrder[] {
+  const clean = (rawQuery || '').trim();
+  if (!isValidOrderTrackingQuery(clean)) {
+    return [];
+  }
+  const upper = clean.toUpperCase();
+  const normalizedPhone = clean.replace(/[\s.-]/g, '');
+
+  return orders
+    .filter(
+      (o) =>
+        o.order_code.toUpperCase() === upper ||
+        o.customer_phone.replace(/[\s.-]/g, '') === normalizedPhone
+    )
+    .map(maskOrderPiiForPublicTracking);
+}
+
 export function calculateCartTotals(
   items: MagentoCartItem[],
   couponCode: string | null | undefined,
@@ -266,7 +461,11 @@ export function calculateCartTotals(
   applied_coupon: string | null;
   coupon_error?: string;
 } {
-  const subtotal = items.reduce((sum, item) => sum + item.price * item.qty, 0);
+  const subtotal = items.reduce((sum, item) => {
+    const safePrice = Math.max(0, Number(item.price) || 0);
+    const safeQty = Math.max(0, Math.floor(Number(item.qty) || 0));
+    return sum + safePrice * safeQty;
+  }, 0);
   const rawCode = (couponCode || '').trim().toUpperCase();
 
   if (!rawCode) {
@@ -398,5 +597,3 @@ export function computeSalesAnalytics(
     statusBreakdown,
   };
 }
-
-

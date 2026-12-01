@@ -16,7 +16,7 @@ import {
   UploadCloud,
 } from 'lucide-react';
 import { WPPost, WPTerm, WPMediaItem, PostType, PostStatus } from '../types';
-import { analyzePostSeo, generateVietnameseSlug } from '../utils/wpHelpers';
+import { analyzePostSeo, generateVietnameseSlug, sanitizeEditorialHtml } from '../utils/wpHelpers';
 import { ResilientImage } from './ResilientImage';
 
 interface WPRichEditorProps {
@@ -392,7 +392,7 @@ export const WPRichEditor: React.FC<WPRichEditorProps> = ({
               />
             ) : (
               <div className="p-6 min-h-[320px] prose max-w-none space-y-4 text-sm text-stone-800 leading-relaxed [&_h2]:font-serif-display [&_h2]:text-xl [&_h2]:font-semibold [&_h3]:font-serif-display [&_h3]:text-base [&_h3]:font-semibold [&_blockquote]:p-4 [&_blockquote]:bg-[#FAF8F5] [&_blockquote]:border-y [&_blockquote]:border-stone-300 [&_blockquote]:italic [&_img]:rounded-xl [&_img]:max-h-72">
-                <div dangerouslySetInnerHTML={{ __html: content }} />
+                <div dangerouslySetInnerHTML={{ __html: sanitizeEditorialHtml(content) }} />
               </div>
             )}
 

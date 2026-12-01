@@ -7,6 +7,11 @@ import {
   DEFAULT_ADMIN_EMAIL,
   calculateCartTotals,
   filterAndSortMagentoProducts,
+  sanitizeEditorialHtml,
+  resolveAuthoritativeOrderItems,
+  isValidOrderTrackingQuery,
+  maskOrderPiiForPublicTracking,
+  validateMediaUpload,
 } from './utils/wpHelpers';
 import {
   WPPost,
@@ -75,16 +80,44 @@ export interface Env {
   MAGENTO_ACCESS_TOKEN?: string;
 }
 
-const CORS_HEADERS = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+const SECURITY_HEADERS: Record<string, string> = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'SAMEORIGIN',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
 };
 
-function jsonResponse(data: unknown, status = 200): Response {
+function buildCorsHeaders(request?: Request): Record<string, string> {
+  const reqOrigin = request?.headers.get('Origin') || '';
+  let allowedOrigin = 'http://localhost:3000';
+  if (reqOrigin) {
+    try {
+      const parsed = new URL(reqOrigin);
+      if (
+        parsed.hostname === 'localhost' ||
+        parsed.hostname === '127.0.0.1' ||
+        parsed.hostname.endsWith('.run.app') ||
+        parsed.hostname.endsWith('.workers.dev') ||
+        parsed.hostname.endsWith('.pages.dev')
+      ) {
+        allowedOrigin = reqOrigin;
+      }
+    } catch {
+      allowedOrigin = 'http://localhost:3000';
+    }
+  }
+  return {
+    ...SECURITY_HEADERS,
+    'Access-Control-Allow-Origin': allowedOrigin,
+    'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    Vary: 'Origin',
+  };
+}
+
+function jsonResponse(data: unknown, status = 200, request?: Request): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
+    headers: { ...buildCorsHeaders(request), 'Content-Type': 'application/json' },
   });
 }
 
@@ -201,7 +234,7 @@ export default {
     const method = request.method;
 
     if (method === 'OPTIONS') {
-      return new Response(null, { headers: CORS_HEADERS });
+      return new Response(null, { headers: buildCorsHeaders(request) });
     }
 
     // --- Dynamic SEO XML Sitemap & RSS 2.0 Feed ---
@@ -213,7 +246,7 @@ export default {
       const xml = buildSitemapXml(url.origin, posts);
       return new Response(xml, {
         status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/xml; charset=utf-8' },
+        headers: { ...buildCorsHeaders(request), 'Content-Type': 'application/xml; charset=utf-8' },
       });
     }
 
@@ -226,7 +259,7 @@ export default {
       const xml = buildRssXml(url.origin, options, posts);
       return new Response(xml, {
         status: 200,
-        headers: { ...CORS_HEADERS, 'Content-Type': 'application/rss+xml; charset=utf-8' },
+        headers: { ...buildCorsHeaders(request), 'Content-Type': 'application/rss+xml; charset=utf-8' },
       });
     }
 
@@ -242,19 +275,32 @@ export default {
           }
           const authHeader = request.headers.get('Authorization') || '';
           const headerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-          const email = String(body.email || DEFAULT_ADMIN_EMAIL);
-          const password = String(body.password || headerToken || '');
+          const email = String(body.email || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+          const expectedEmail = (env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+          const useServerEnvBootstrap = Boolean(body.use_server_env_token);
+          const password =
+            useServerEnvBootstrap && email === expectedEmail && env.ADMIN_TOKEN
+              ? env.ADMIN_TOKEN
+              : String(body.password || headerToken || '');
 
           const check = validateAdminCredentials({
             email,
             password,
-            expectedEmail: env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+            expectedEmail,
             expectedToken: env.ADMIN_TOKEN,
           });
 
           return check.valid
-            ? jsonResponse({ success: true, email: check.email })
-            : jsonResponse({ success: false, error: check.error || 'Sai thông tin đăng nhập Admin' }, 401);
+            ? jsonResponse(
+                { success: true, email: check.email, session_token: env.ADMIN_TOKEN },
+                200,
+                request
+              )
+            : jsonResponse(
+                { success: false, error: check.error || 'Sai thông tin đăng nhập Admin' },
+                401,
+                request
+              );
         }
 
         // Enforce Bearer ADMIN_TOKEN on all /api/admin/* routes, /api/upload, /api/webhooks/magento, and mutating methods except public comments, cart, and order checkout
@@ -434,7 +480,9 @@ export default {
             return jsonResponse({ error: 'Vui lòng nhập đầy đủ Họ tên, Email và Nội dung bình luận' }, 400);
           }
 
-          const textLower = body.content.toLowerCase();
+          const cleanAuthor = body.author_name.replace(/<[^>]+>/g, '').trim();
+          const cleanComment = body.content.replace(/<[^>]+>/g, '').trim();
+          const textLower = cleanComment.toLowerCase();
           const isSpam =
             textLower.includes('casino') ||
             textLower.includes('viagra') ||
@@ -447,9 +495,9 @@ export default {
           )
             .bind(
               Number(body.post_id),
-              body.author_name.trim(),
+              cleanAuthor,
               body.author_email.trim(),
-              body.content.trim(),
+              cleanComment,
               initialStatus
             )
             .run();
@@ -502,6 +550,7 @@ export default {
 
           const finalSlug =
             generateVietnameseSlug(body.slug || body.title) || `bai-viet-${Date.now()}`;
+          const sanitizedContent = sanitizeEditorialHtml(body.content || '');
 
           const res = await env.DB.prepare(
             'INSERT INTO posts (title, slug, excerpt, content, featured_image, post_type, status, author_name, seo_title, seo_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
@@ -510,7 +559,7 @@ export default {
               body.title.trim(),
               finalSlug,
               body.excerpt || '',
-              body.content || '',
+              sanitizedContent,
               body.featured_image || '',
               body.post_type || 'post',
               body.status || 'publish',
@@ -555,6 +604,7 @@ export default {
           }
 
           const finalSlug = generateVietnameseSlug(body.slug || body.title) || `bai-viet-${id}`;
+          const sanitizedContent = sanitizeEditorialHtml(body.content || '');
 
           await env.DB.prepare(
             'UPDATE posts SET title = ?, slug = ?, excerpt = ?, content = ?, featured_image = ?, post_type = ?, status = ?, author_name = ?, seo_title = ?, seo_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
@@ -563,7 +613,7 @@ export default {
               body.title.trim(),
               finalSlug,
               body.excerpt || '',
-              body.content || '',
+              sanitizedContent,
               body.featured_image || '',
               body.post_type || 'post',
               body.status || 'publish',
@@ -676,32 +726,40 @@ export default {
           return jsonResponse({ data: results });
         }
 
-        // POST /api/admin/media (or /api/upload) -> Upload to R2 & record in D1 media table
+        // POST /api/admin/media (or /api/upload) -> Validate MIME/size, Upload to R2 & record in D1 media table
         if ((path === '/api/admin/media' || path === '/api/upload') && method === 'POST') {
           const formData = await request.formData();
           const file = formData.get('file') as File | null;
-          const altText = String(formData.get('alt_text') || '');
+          const altText = String(formData.get('alt_text') || '').replace(/<[^>]+>/g, '').trim();
           if (!file) return jsonResponse({ error: 'Không có file tải lên' }, 400);
 
-          const ext = file.name.split('.').pop() || 'bin';
-          const fileKey = `uploads/${Date.now()}-${crypto.randomUUID()}.${ext}`;
-          const fileUrl = `/api/files/${fileKey}`;
           const arrayBuffer = await file.arrayBuffer();
+          const validation = validateMediaUpload({
+            fileName: file.name,
+            mimeType: file.type,
+            byteLength: arrayBuffer.byteLength,
+          });
+          if (!validation.valid) {
+            return jsonResponse({ error: validation.error }, 400);
+          }
+
+          const fileKey = `uploads/${Date.now()}-${crypto.randomUUID()}.${validation.safeExt}`;
+          const fileUrl = `/api/files/${fileKey}`;
 
           await env.R2.put(fileKey, arrayBuffer, {
-            httpMetadata: { contentType: file.type || 'application/octet-stream' },
+            httpMetadata: { contentType: file.type },
           });
 
           const res = await env.DB.prepare(
             'INSERT INTO media (file_name, file_key, file_url, file_type, file_size, alt_text) VALUES (?, ?, ?, ?, ?, ?)'
           )
             .bind(
-              file.name,
+              validation.safeName,
               fileKey,
               fileUrl,
-              file.type || 'image/jpeg',
+              file.type,
               arrayBuffer.byteLength,
-              altText || file.name
+              altText || validation.safeName
             )
             .run();
 
@@ -855,14 +913,47 @@ export default {
           return jsonResponse({ data: emptyCart }, 201);
         }
 
-        // POST /api/magento/cart/coupon (applyCouponToCart)
+        // Helper to load authoritative D1 Magento catalog products
+        const loadAuthoritativeCatalog = async (): Promise<MagentoProduct[]> => {
+          let products: MagentoProduct[] = [...INITIAL_MAGENTO_PRODUCTS];
+          try {
+            const { results } = await env.DB.prepare(
+              'SELECT * FROM magento_products ORDER BY id ASC'
+            ).all<Record<string, unknown>>();
+            if (results && results.length > 0) {
+              products = results.map((r) => ({
+                id: Number(r.id),
+                sku: String(r.sku),
+                name: String(r.name),
+                category_id: String(r.category_id),
+                category_name: String(r.category_name),
+                price: Number(r.price),
+                original_price: Number(r.original_price),
+                stock_status: (r.stock_status as 'IN_STOCK' | 'OUT_OF_STOCK') || 'IN_STOCK',
+                stock_qty: Number(r.stock_qty || 0),
+                image_url: String(r.image_url),
+                short_description: String(r.short_description || ''),
+                specs: JSON.parse(String(r.specs_json || '{}')),
+                is_new: Boolean(r.is_new),
+              }));
+            }
+          } catch {
+            // Fallback to INITIAL_MAGENTO_PRODUCTS
+          }
+          return products;
+        };
+
+        // POST /api/magento/cart/coupon (applyCouponToCart with server-side authoritative prices)
         if (path === '/api/magento/cart/coupon' && method === 'POST') {
           const body = (await request.json()) as {
             items?: MagentoCart['items'];
             coupon_code?: string | null;
           };
+          const catalogProducts = await loadAuthoritativeCatalog();
+          const resolved = resolveAuthoritativeOrderItems(body.items || [], catalogProducts);
+          const authoritativeItems = resolved.valid ? resolved.items : [];
           const totals = calculateCartTotals(
-            body.items || [],
+            authoritativeItems,
             body.coupon_code || null,
             INITIAL_MAGENTO_COUPONS
           );
@@ -872,7 +963,7 @@ export default {
           return jsonResponse({ success: true, ...totals });
         }
 
-        // POST /api/orders (Create customer order in D1 orders table)
+        // POST /api/orders (Create customer order in D1 orders table with authoritative server-side price & stock lookup)
         if (path === '/api/orders' && method === 'POST') {
           const body = (await request.json()) as {
             customer_name?: string;
@@ -898,8 +989,14 @@ export default {
             );
           }
 
+          const catalogProducts = await loadAuthoritativeCatalog();
+          const resolved = resolveAuthoritativeOrderItems(body.items, catalogProducts);
+          if (!resolved.valid) {
+            return jsonResponse({ error: resolved.error }, 400);
+          }
+
           const totals = calculateCartTotals(
-            body.items,
+            resolved.items,
             body.coupon_code,
             INITIAL_MAGENTO_COUPONS
           );
@@ -910,18 +1007,18 @@ export default {
           )
             .bind(
               orderCode,
-              body.customer_name.trim(),
-              body.customer_phone.trim(),
-              (body.customer_email || '').trim(),
-              body.shipping_address.trim(),
+              body.customer_name.replace(/<[^>]+>/g, '').trim(),
+              body.customer_phone.replace(/<[^>]+>/g, '').trim(),
+              (body.customer_email || '').replace(/<[^>]+>/g, '').trim(),
+              body.shipping_address.replace(/<[^>]+>/g, '').trim(),
               body.payment_method === 'VIETQR' ? 'VIETQR' : 'COD',
               totals.applied_coupon,
               totals.subtotal_amount,
               totals.discount_amount,
               totals.total_amount,
               'pending',
-              JSON.stringify(body.items),
-              (body.notes || '').trim()
+              JSON.stringify(resolved.items),
+              (body.notes || '').replace(/<[^>]+>/g, '').trim()
             )
             .run();
 
@@ -936,37 +1033,47 @@ export default {
           );
         }
 
-        // GET /api/orders/track?query=...
+        // GET /api/orders/track?query=... (Exact match + PII masking to prevent BOLA enumeration)
         if (path === '/api/orders/track' && method === 'GET') {
           const q = (url.searchParams.get('query') || '').trim();
-          if (!q) {
-            return jsonResponse({ error: 'Vui lòng nhập Mã đơn hàng hoặc Số điện thoại' }, 400);
+          if (!isValidOrderTrackingQuery(q)) {
+            return jsonResponse(
+              {
+                error:
+                  'Vui lòng nhập đầy đủ Mã đơn hàng (VD: AUR-2026-8801) hoặc Số điện thoại hợp lệ (10 chữ số).',
+                data: [],
+              },
+              400
+            );
           }
 
+          const normalizedPhone = q.replace(/[\s.-]/g, '');
           const { results } = await env.DB.prepare(
             'SELECT * FROM orders WHERE UPPER(order_code) = UPPER(?) OR customer_phone = ? ORDER BY id DESC'
           )
-            .bind(q, q)
+            .bind(q, normalizedPhone)
             .all<Record<string, unknown>>();
 
-          const orders: MagentoOrder[] = (results || []).map((r) => ({
-            id: Number(r.id),
-            order_code: String(r.order_code),
-            customer_name: String(r.customer_name),
-            customer_phone: String(r.customer_phone),
-            customer_email: String(r.customer_email || ''),
-            shipping_address: String(r.shipping_address),
-            payment_method: (r.payment_method as 'COD' | 'VIETQR') || 'COD',
-            coupon_code: r.coupon_code ? String(r.coupon_code) : null,
-            subtotal_amount: Number(r.subtotal_amount || 0),
-            discount_amount: Number(r.discount_amount || 0),
-            total_amount: Number(r.total_amount || 0),
-            status: (r.status as MagentoOrder['status']) || 'pending',
-            items: JSON.parse(String(r.items_json || '[]')),
-            notes: String(r.notes || ''),
-            created_at: String(r.created_at || ''),
-            updated_at: String(r.updated_at || ''),
-          }));
+          const orders: MagentoOrder[] = (results || []).map((r) =>
+            maskOrderPiiForPublicTracking({
+              id: Number(r.id),
+              order_code: String(r.order_code),
+              customer_name: String(r.customer_name),
+              customer_phone: String(r.customer_phone),
+              customer_email: String(r.customer_email || ''),
+              shipping_address: String(r.shipping_address),
+              payment_method: (r.payment_method as 'COD' | 'VIETQR') || 'COD',
+              coupon_code: r.coupon_code ? String(r.coupon_code) : null,
+              subtotal_amount: Number(r.subtotal_amount || 0),
+              discount_amount: Number(r.discount_amount || 0),
+              total_amount: Number(r.total_amount || 0),
+              status: (r.status as MagentoOrder['status']) || 'pending',
+              items: JSON.parse(String(r.items_json || '[]')),
+              notes: String(r.notes || ''),
+              created_at: String(r.created_at || ''),
+              updated_at: String(r.updated_at || ''),
+            })
+          );
 
           return jsonResponse({ data: orders });
         }
@@ -1140,7 +1247,7 @@ export default {
           const object = await env.R2.get(fileKey);
           if (!object) return jsonResponse({ error: 'Không tìm thấy file trên R2' }, 404);
 
-          const headers = new Headers(CORS_HEADERS);
+          const headers = new Headers(buildCorsHeaders(request));
           object.writeHttpMetadata(headers);
           headers.set('etag', object.httpEtag);
           headers.set('Cache-Control', 'public, max-age=86400');

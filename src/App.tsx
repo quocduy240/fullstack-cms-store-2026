@@ -90,13 +90,8 @@ export default function App() {
   const [activeRelatedPosts, setActiveRelatedPosts] = useState<WPPost[]>([]);
   const [adminInitialEditPost, setAdminInitialEditPost] = useState<WPPost | null>(null);
 
-  const [adminToken, setAdminToken] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem('ADMIN_TOKEN');
-    } catch {
-      return null;
-    }
-  });
+  // Hold session bearer token strictly in JS memory (never persisted in localStorage/sessionStorage)
+  const [adminToken, setAdminToken] = useState<string | null>(null);
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
 
   const fetchPublicContent = useCallback(async () => {

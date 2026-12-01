@@ -12,7 +12,11 @@ import {
   ArrowLeft,
 } from 'lucide-react';
 import { MagentoOrder, OrderStatus } from '../types';
-import { formatVndCurrency, formatEditorialDate } from '../utils/wpHelpers';
+import {
+  formatVndCurrency,
+  formatEditorialDate,
+  filterAndMaskPublicTrackedOrders,
+} from '../utils/wpHelpers';
 import { ResilientImage } from './ResilientImage';
 
 interface OrderTrackingViewProps {
@@ -62,19 +66,16 @@ export const OrderTrackingView: React.FC<OrderTrackingViewProps> = ({
             setLoading(false);
             return;
           }
+        } else if (res.status === 400) {
+          setMatchedOrders([]);
+          setLoading(false);
+          return;
         }
       } catch {
-        // Fallback to local orders list
+        // Fallback to local orders list with strict exact matching and PII masking
       }
 
-      const lower = clean.toLowerCase();
-      setMatchedOrders(
-        fallbackOrders.filter(
-          (o) =>
-            o.order_code.toLowerCase().includes(lower) ||
-            o.customer_phone.toLowerCase().includes(lower)
-        )
-      );
+      setMatchedOrders(filterAndMaskPublicTrackedOrders(fallbackOrders, clean));
       setLoading(false);
     },
     [fallbackOrders]
