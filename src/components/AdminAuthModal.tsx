@@ -16,7 +16,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   onAuthenticated,
   onLogout,
 }) => {
-  const [tokenInput, setTokenInput] = useState('admin2026');
+  const [tokenInput, setTokenInput] = useState('551673ba49354756f0152d204d567776');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -123,7 +123,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           <form onSubmit={handleVerify} className="pt-5 space-y-4">
             <p className="text-sm text-zinc-600 leading-relaxed">
               Nhập <code className="font-mono-tabular font-medium text-zinc-900">ADMIN_TOKEN</code> để xác thực qua endpoint{' '}
-              <code className="font-mono-tabular text-xs text-amber-900">POST /api/auth/verify</code> và mở khóa quyền Thêm/Sửa/Xóa sản phẩm, duyệt đơn hàng, ghi sổ kế toán và tải ảnh lên Cloudflare R2.
+              <code className="font-mono-tabular text-xs text-amber-900">POST /api/auth/verify</code> và mở khóa bảng điều khiển <strong>WP-Admin</strong> (Soạn thảo bài viết, Trang tĩnh, Chuyên mục, Duyệt bình luận và Thư viện Media R2).
             </p>
 
             <div>
@@ -136,14 +136,14 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                   type="password"
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
-                  placeholder="Nhập ADMIN_TOKEN (Mặc định: admin2026)"
+                  placeholder="Nhập ADMIN_TOKEN"
                   className="w-full px-3.5 py-2.5 text-sm bg-white border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900 font-mono-tabular"
                   autoFocus
                 />
                 <Lock className="w-4 h-4 text-zinc-400 absolute right-3.5 top-3" />
               </div>
               <p className="mt-1.5 text-xs text-zinc-500">
-                Token mặc định môi trường thử nghiệm: <span className="font-mono-tabular font-semibold text-zinc-800">admin2026</span>
+                Token từ <code className="font-mono-tabular">.env</code> đã được điền sẵn để xác thực nhanh.
               </p>
             </div>
 

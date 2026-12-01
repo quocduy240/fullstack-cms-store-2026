@@ -1,49 +1,92 @@
-CREATE TABLE IF NOT EXISTS items (
+-- ============================================================================
+-- CLOUDFLARE D1 DATABASE SCHEMA (WORDPRESS MODERN CMS ARCHITECTURE)
+-- Database: fullstack-cms-store-2026-db (1c3dbbad-d5af-412d-9b4b-36d564726a05)
+-- ============================================================================
+
+CREATE TABLE IF NOT EXISTS posts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,
-  description TEXT,
-  image_url TEXT,
-  status TEXT DEFAULT 'active',
-  sku TEXT DEFAULT 'AUR-001',
-  category TEXT DEFAULT 'Nội Thất & Kiến Trúc',
-  price INTEGER DEFAULT 0,
-  cost_price INTEGER DEFAULT 0,
-  stock INTEGER DEFAULT 10,
-  featured INTEGER DEFAULT 0,
-  specs TEXT DEFAULT '',
+  slug TEXT NOT NULL UNIQUE,
+  excerpt TEXT DEFAULT '',
+  content TEXT NOT NULL,
+  featured_image TEXT DEFAULT '',
+  post_type TEXT DEFAULT 'post',      -- 'post' | 'page'
+  status TEXT DEFAULT 'publish',      -- 'publish' | 'draft' | 'trash'
+  author_name TEXT DEFAULT 'Ban Biên Tập Aurelia',
+  view_count INTEGER DEFAULT 0,
+  seo_title TEXT DEFAULT '',
+  seo_description TEXT DEFAULT '',
+  published_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS terms (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  slug TEXT NOT NULL UNIQUE,
+  taxonomy TEXT NOT NULL DEFAULT 'category', -- 'category' | 'tag'
+  description TEXT DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS post_terms (
+  post_id INTEGER NOT NULL,
+  term_id INTEGER NOT NULL,
+  PRIMARY KEY (post_id, term_id),
+  FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+  FOREIGN KEY (term_id) REFERENCES terms(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  author_name TEXT NOT NULL,
+  author_email TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT DEFAULT 'pending',      -- 'approved' | 'pending' | 'spam'
+  created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+  FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS media (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  file_name TEXT NOT NULL,
+  file_key TEXT NOT NULL UNIQUE,
+  file_url TEXT NOT NULL,
+  file_type TEXT DEFAULT 'image/jpeg',
+  file_size INTEGER DEFAULT 0,
+  alt_text TEXT DEFAULT '',
   created_at DATETIME DEFAULT CURRENT_TIMESTAMP
 );
 
-CREATE TABLE IF NOT EXISTS orders (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  order_code TEXT NOT NULL UNIQUE,
-  customer_name TEXT NOT NULL,
-  customer_phone TEXT NOT NULL,
-  customer_email TEXT DEFAULT '',
-  shipping_address TEXT NOT NULL,
-  payment_method TEXT DEFAULT 'COD',
-  payment_status TEXT DEFAULT 'unpaid',
-  order_status TEXT DEFAULT 'pending',
-  items_json TEXT NOT NULL,
-  subtotal INTEGER NOT NULL DEFAULT 0,
-  shipping_fee INTEGER NOT NULL DEFAULT 0,
-  discount_amount INTEGER NOT NULL DEFAULT 0,
-  tax_amount INTEGER NOT NULL DEFAULT 0,
-  total_amount INTEGER NOT NULL DEFAULT 0,
-  total_cogs INTEGER NOT NULL DEFAULT 0,
-  note TEXT DEFAULT '',
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+CREATE TABLE IF NOT EXISTS options (
+  option_name TEXT PRIMARY KEY,
+  option_value TEXT NOT NULL
 );
 
-CREATE TABLE IF NOT EXISTS ledger_entries (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  voucher_code TEXT NOT NULL UNIQUE,
-  entry_type TEXT NOT NULL,
-  category TEXT NOT NULL,
-  amount INTEGER NOT NULL DEFAULT 0,
-  description TEXT NOT NULL,
-  reference_code TEXT DEFAULT '',
-  payment_account TEXT DEFAULT 'Ngân Hàng (ACB/VCB)',
-  entry_date TEXT NOT NULL,
-  created_at DATETIME DEFAULT CURRENT_TIMESTAMP
-);
+-- ============================================================================
+-- DỮ LIỆU KHỞI TẠO MẪU (SEED DATA)
+-- ============================================================================
+
+INSERT OR IGNORE INTO options (option_name, option_value) VALUES
+  ('site_title', 'AURELIA CHRONICLE'),
+  ('site_tagline', 'Tạp Chí Kiến Trúc, Nghệ Thuật Chế Tác & Hạ Tầng Số Cloudflare Edge'),
+  ('site_logo', '/src/assets/images/hero_flagship_interior_1796113302047.jpg'),
+  ('navigation_menu', '[{"label":"Trang Chủ","slug":"/","type":"home"},{"label":"Kiến Trúc & Không Gian","slug":"kien-truc-khong-gian","type":"category"},{"label":"Nghệ Thuật Chế Tác","slug":"nghe-thuat-che-tac","type":"category"},{"label":"Âm Thanh & Công Nghệ","slug":"am-thanh-cong-nghe","type":"category"},{"label":"Về Tạp Chí","slug":"ve-chung-toi","type":"page"}]'),
+  ('header_script', '<!-- Cloudflare Edge Analytics & Web Vitals -->'),
+  ('footer_script', '<!-- Aurelia Editorial Press 2026 -->');
+
+INSERT OR IGNORE INTO terms (id, name, slug, taxonomy, description) VALUES
+  (1, 'Kiến Trúc & Không Gian', 'kien-truc-khong-gian', 'category', 'Khảo cứu về vật liệu tự nhiên, ánh sáng và thiết kế nội thất đương đại.'),
+  (2, 'Nghệ Thuật Chế Tác', 'nghe-thuat-che-tac', 'category', 'Cơ khí chính xác, đồng hồ Thụy Sĩ, đồ da thủ công và kim hoàn.'),
+  (3, 'Âm Thanh & Công Nghệ', 'am-thanh-cong-nghe', 'category', 'Thiết bị phòng thu Hi-Res, kiến trúc phần cứng và điện toán biên.'),
+  (4, 'Văn Hóa Cà Phê', 'van-hoa-ca-phe', 'category', 'Nghệ thuật chiết xuất Espresso thủ công và dụng cụ gốm Nhật Bản.'),
+  (5, 'Travertine', 'travertine', 'tag', 'Đá tự nhiên Ý'),
+  (6, 'Horology', 'horology', 'tag', 'Chế tác đồng hồ'),
+  (7, 'Minimalism', 'minimalism', 'tag', 'Chủ nghĩa tối giản'),
+  (8, 'Hi-Res Audio', 'hi-res-audio', 'tag', 'Âm thanh độ phân giải cao'),
+  (9, 'Artisanal Coffee', 'artisanal-coffee', 'tag', 'Cà phê thủ công'),
+  (10, 'Cloudflare Edge', 'cloudflare-edge', 'tag', 'Hạ tầng D1, KV & R2');
+
+INSERT OR IGNORE INTO posts (id, title, slug, excerpt, content, featured_image, post_type, status, author_name, view_count, seo_title, seo_description, published_at) VALUES
+  (1, 'Triết Lý Ánh Sáng & Đá Travertine Trong Không Gian Làm Việc Đương Đại', 'triet-ly-anh-sang-va-da-travertine-trong-khong-gian-lam-viec', 'Khám phá sự giao thoa giữa phiến đá Travertine Tivoli nguyên bản, gỗ sồi trắng châu Âu và ánh sáng định hướng CRI 97+ trong kiến trúc nội thất hiện đại.', '<h2>Sự Tĩnh Lặng Của Vật Liệu Nguyên Bản</h2><p>Trong suốt nhiều thập kỷ, không gian làm việc hiện đại bị chi phối bởi những bề mặt công nghiệp lạnh lẽo. Tuy nhiên, làn sóng kiến trúc đương đại năm 2026 chứng kiến sự trở lại mạnh mẽ của các vật liệu mang tính xúc giác cao như đá Travertine tự nhiên từ vùng Tivoli (Ý) kết hợp cùng gỗ sồi trắng sấy tự nhiên.</p><h3>Cấu Trúc Lỗ Rỗng Tự Nhiên Của Đá Travertine</h3><p>Mỗi phiến đá Travertine đều sở hữu hệ thống vân rỗng độc bản được hình thành qua hàng thiên niên kỷ dưới dòng suối khoáng nóng. Khi ánh sáng buổi sớm chiếu xiên qua mặt bàn, các hốc đá tạo nên chiều sâu thị giác mà không một loại vật liệu nhân tạo nào có thể sao chép.</p><h2>Định Hình Không Gian Bằng Ánh Sáng Kiến Trúc</h2><p>Một chiếc đèn bàn đối trọng bằng đồng thau phay xước với chỉ số hoàn màu CRI trên 97 không chỉ là công cụ chiếu sáng, mà còn là trục điêu khắc phân tách vùng tập trung trí tuệ khỏi phần còn lại của căn phòng.</p><blockquote>Kiến trúc thực thụ không nằm ở sự phô trương hình khối, mà ở cách ánh sáng chạm vào bề mặt thô mộc của đá và gỗ.</blockquote><h3>Tiêu Chuẩn Công Thái Học Bền Vững</h3><p>Việc đầu tư vào những tác phẩm nội thất thủ công có tuổi thọ hàng chục năm chính là tuyên ngôn bền vững nhất của người làm sáng tạo trong kỷ nguyên số.</p>', '/src/assets/images/hero_flagship_interior_1796113302047.jpg', 'post', 'publish', 'KTS. Nguyễn Minh Quân', 1420, 'Triết Lý Ánh Sáng & Đá Travertine Trong Kiến Trúc Nội Thất | Aurelia', 'Khám phá nghệ thuật ứng dụng đá Travertine Ý, gỗ sồi trắng và ánh sáng kiến trúc CRI 97+ trong không gian làm việc đương đại.', '2026-11-28 08:30:00');

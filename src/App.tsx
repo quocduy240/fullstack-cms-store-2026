@@ -1,26 +1,48 @@
 import { useEffect, useState, useCallback } from 'react';
-import { ProductItem, OrderRecord, LedgerEntry, CartItem } from './types';
-import { INITIAL_ITEMS, INITIAL_ORDERS, INITIAL_LEDGER } from './data/seedData';
-import { StorefrontView } from './components/StorefrontView';
-import { CmsCatalogView } from './components/CmsCatalogView';
-import { OrdersManagementView } from './components/OrdersManagementView';
-import { AccountingLedgerView } from './components/AccountingLedgerView';
+import {
+  WPPost,
+  WPTerm,
+  WPComment,
+  WPMediaItem,
+  WPSiteOptions,
+  WPNavMenuItem,
+} from './types';
+import {
+  INITIAL_POSTS,
+  INITIAL_TERMS,
+  INITIAL_COMMENTS,
+  INITIAL_MEDIA,
+  INITIAL_SITE_OPTIONS,
+} from './data/seedData';
+import { PublicPortalView } from './components/PublicPortalView';
+import { SingleArticleView } from './components/SingleArticleView';
+import { WPAdminDashboardView } from './components/WPAdminDashboardView';
 import { AdminAuthModal } from './components/AdminAuthModal';
-import { CartCheckoutDrawer } from './components/CartCheckoutDrawer';
 
-type ActiveTab = 'store' | 'cms' | 'orders' | 'accounting';
+type ViewMode = 'portal' | 'single' | 'wp-admin';
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<ActiveTab>('store');
-  const [items, setItems] = useState<ProductItem[]>(INITIAL_ITEMS);
-  const [itemsSource, setItemsSource] = useState<string>('D1_DATABASE');
-  const [orders, setOrders] = useState<OrderRecord[]>(INITIAL_ORDERS);
-  const [ledger, setLedger] = useState<LedgerEntry[]>(INITIAL_LEDGER);
+  const [viewMode, setViewMode] = useState<ViewMode>('portal');
+  const [posts, setPosts] = useState<WPPost[]>(INITIAL_POSTS);
+  const [dataSource, setDataSource] = useState<string>('D1_DATABASE');
+  const [categories, setCategories] = useState<WPTerm[]>(
+    INITIAL_TERMS.filter((t) => t.taxonomy === 'category')
+  );
+  const [tags, setTags] = useState<WPTerm[]>(
+    INITIAL_TERMS.filter((t) => t.taxonomy === 'tag')
+  );
+  const [comments, setComments] = useState<WPComment[]>(INITIAL_COMMENTS);
+  const [mediaList, setMediaList] = useState<WPMediaItem[]>(INITIAL_MEDIA);
+  const [siteOptions, setSiteOptions] = useState<WPSiteOptions>(INITIAL_SITE_OPTIONS);
 
-  const [cart, setCart] = useState<CartItem[]>([
-    { product: INITIAL_ITEMS[0], quantity: 1 },
-  ]);
-  const [isCartOpen, setIsCartOpen] = useState(false);
+  // Filtering & Active Single Post state
+  const [selectedCategory, setSelectedCategory] = useState<string>('');
+  const [selectedTag, setSelectedTag] = useState<string>('');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activePost, setActivePost] = useState<WPPost | null>(null);
+  const [activePostComments, setActivePostComments] = useState<WPComment[]>([]);
+  const [activeRelatedPosts, setActiveRelatedPosts] = useState<WPPost[]>([]);
+  const [adminInitialEditPost, setAdminInitialEditPost] = useState<WPPost | null>(null);
 
   const [adminToken, setAdminToken] = useState<string | null>(() => {
     try {
@@ -31,172 +53,243 @@ export default function App() {
   });
   const [isAdminModalOpen, setIsAdminModalOpen] = useState(false);
 
-  const fetchItems = useCallback(async () => {
+  const fetchPublicContent = useCallback(async () => {
     try {
-      const res = await fetch('/api/items');
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.data)) {
-          setItems(json.data);
-          setItemsSource(json.source || 'D1_DATABASE');
+      const [postsRes, taxRes, settingsRes] = await Promise.all([
+        fetch('/api/wp/posts?post_type=all&limit=50'),
+        fetch('/api/wp/taxonomies'),
+        fetch('/api/wp/settings'),
+      ]);
+
+      if (postsRes.ok) {
+        const pJson = await postsRes.json();
+        if (Array.isArray(pJson.data) && pJson.data.length > 0) {
+          setPosts(pJson.data);
+          setDataSource(pJson.source || 'D1_DATABASE');
+        }
+      }
+
+      if (taxRes.ok) {
+        const tJson = await taxRes.json();
+        if (Array.isArray(tJson.categories)) setCategories(tJson.categories);
+        if (Array.isArray(tJson.tags)) setTags(tJson.tags);
+      }
+
+      if (settingsRes.ok) {
+        const sJson = await settingsRes.json();
+        if (sJson.data && sJson.data.site_title) {
+          setSiteOptions(sJson.data);
         }
       }
     } catch {
-      // Fallback to seed items if offline
+      // Automatic Rich Mock Fallback (6+ Vietnamese posts, 4 categories, dynamic menu)
     }
   }, []);
 
-  const fetchOrders = useCallback(async () => {
-    try {
-      const res = await fetch('/api/orders');
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.data)) {
-          setOrders(json.data);
+  const fetchAdminData = useCallback(
+    async (token: string | null) => {
+      if (!token) return;
+      try {
+        const [admPostsRes, admCommentsRes, admMediaRes] = await Promise.all([
+          fetch('/api/admin/posts', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch('/api/admin/comments', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+          fetch('/api/admin/media', {
+            headers: { Authorization: `Bearer ${token}` },
+          }),
+        ]);
+
+        if (admPostsRes.ok) {
+          const json = await admPostsRes.json();
+          if (Array.isArray(json.data)) setPosts(json.data);
         }
-      }
-    } catch {
-      // Fallback to seed orders
-    }
-  }, []);
-
-  const fetchLedger = useCallback(async () => {
-    try {
-      const res = await fetch('/api/ledger');
-      if (res.ok) {
-        const json = await res.json();
-        if (Array.isArray(json.data)) {
-          setLedger(json.data);
+        if (admCommentsRes.ok) {
+          const json = await admCommentsRes.json();
+          if (Array.isArray(json.data)) setComments(json.data);
         }
+        if (admMediaRes.ok) {
+          const json = await admMediaRes.json();
+          if (Array.isArray(json.data)) setMediaList(json.data);
+        }
+      } catch {
+        // Fallback to seed admin collections
       }
-    } catch {
-      // Fallback to seed ledger
-    }
-  }, []);
+    },
+    []
+  );
 
-  const refreshAllData = useCallback(async () => {
-    await Promise.all([fetchItems(), fetchOrders(), fetchLedger()]);
-  }, [fetchItems, fetchOrders, fetchLedger]);
+  const refreshAll = useCallback(async () => {
+    await fetchPublicContent();
+    if (adminToken) {
+      await fetchAdminData(adminToken);
+    }
+  }, [fetchPublicContent, fetchAdminData, adminToken]);
 
   useEffect(() => {
-    refreshAllData();
-  }, [refreshAllData]);
+    refreshAll();
+  }, [refreshAll]);
 
-  const handleAddToCart = (product: ProductItem, qty = 1) => {
-    setCart((prev) => {
-      const existing = prev.find((c) => c.product.id === product.id);
-      if (existing) {
-        return prev.map((c) =>
-          c.product.id === product.id ? { ...c, quantity: c.quantity + qty } : c
-        );
+  const handleOpenPostBySlug = async (slug: string) => {
+    try {
+      const res = await fetch(`/api/wp/posts/${encodeURIComponent(slug)}`);
+      if (res.ok) {
+        const json = await res.json();
+        if (json.data) {
+          setActivePost(json.data);
+          setActivePostComments(Array.isArray(json.comments) ? json.comments : []);
+          setActiveRelatedPosts(Array.isArray(json.related) ? json.related : []);
+          setViewMode('single');
+          window.scrollTo({ top: 0, behavior: 'smooth' });
+          await fetchPublicContent();
+          return;
+        }
       }
-      return [...prev, { product, quantity: qty }];
-    });
+    } catch {
+      // Fallback to in-memory seed post
+    }
+
+    const fallback = posts.find((p) => p.slug === slug);
+    if (fallback) {
+      setActivePost({ ...fallback, view_count: fallback.view_count + 1 });
+      setActivePostComments(
+        comments.filter((c) => c.post_id === fallback.id && c.status === 'approved')
+      );
+      setActiveRelatedPosts(
+        posts.filter((p) => p.id !== fallback.id && p.post_type === 'post').slice(0, 3)
+      );
+      setViewMode('single');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   };
 
-  const handleUpdateCartQty = (productId: number, delta: number) => {
-    setCart((prev) =>
-      prev
-        .map((c) =>
-          c.product.id === productId ? { ...c, quantity: c.quantity + delta } : c
-        )
-        .filter((c) => c.quantity > 0)
-    );
+  const handleNavMenuClick = (item: WPNavMenuItem) => {
+    if (item.type === 'home' || item.slug === '/') {
+      setSelectedCategory('');
+      setSelectedTag('');
+      setSearchQuery('');
+      setViewMode('portal');
+      return;
+    }
+    if (item.type === 'category') {
+      setSelectedCategory(item.slug);
+      setSelectedTag('');
+      setViewMode('portal');
+      return;
+    }
+    if (item.type === 'page') {
+      handleOpenPostBySlug(item.slug);
+      return;
+    }
   };
 
-  const handleRemoveCartItem = (productId: number) => {
-    setCart((prev) => prev.filter((c) => c.product.id !== productId));
-  };
+  // Filtered posts for Portal View
+  const filteredPosts = posts.filter((p) => {
+    if (p.status !== 'publish' || p.post_type !== 'post') return false;
+    if (selectedCategory && !p.categories.some((c) => c.slug === selectedCategory)) {
+      return false;
+    }
+    if (selectedTag && !p.tags.some((t) => t.slug === selectedTag)) {
+      return false;
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (
+      q &&
+      !p.title.toLowerCase().includes(q) &&
+      !p.excerpt.toLowerCase().includes(q) &&
+      !p.content.toLowerCase().includes(q) &&
+      !p.author_name.toLowerCase().includes(q)
+    ) {
+      return false;
+    }
+    return true;
+  });
+
+  const navMenuItems = (siteOptions.navigation_menu || []).slice(0, 5);
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F5] text-zinc-900">
+    <div className="min-h-screen flex flex-col bg-[#FBF9F5] text-stone-900">
       {/* Strict 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-40 bg-[#FAF8F5]/95 backdrop-blur-xs border-b border-zinc-200">
+      <header className="sticky top-0 z-40 bg-[#FBF9F5]/95 backdrop-blur-xs border-b border-stone-200">
         <div className="max-w-[1360px] mx-auto flex items-center justify-between gap-8 px-6 py-4">
           {/* Zone 1: Single text element wordmark */}
           <a
-            href="#store"
+            href="#home"
             onClick={(e) => {
               e.preventDefault();
-              setActiveTab('store');
+              setSelectedCategory('');
+              setSelectedTag('');
+              setSearchQuery('');
+              setViewMode('portal');
             }}
-            className="text-xl font-serif-display font-bold tracking-tight text-zinc-900 whitespace-nowrap shrink-0"
+            className="text-xl font-serif-display font-bold tracking-tight text-stone-900 whitespace-nowrap shrink-0"
           >
-            AURELIA ATELIER
+            {siteOptions.site_title}
           </a>
 
-          {/* Zone 2: 4 concise single-line text navigation links */}
-          <nav className="flex items-center gap-6 text-sm font-medium text-zinc-600 overflow-x-auto">
-            <a
-              href="#store"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('store');
-              }}
-              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                activeTab === 'store'
-                  ? 'text-zinc-900 border-b-2 border-zinc-900 font-semibold'
-                  : 'hover:text-zinc-900'
-              }`}
-            >
-              Cửa Hàng
-            </a>
-            <a
-              href="#cms"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('cms');
-              }}
-              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                activeTab === 'cms'
-                  ? 'text-zinc-900 border-b-2 border-zinc-900 font-semibold'
-                  : 'hover:text-zinc-900'
-              }`}
-            >
-              CMS Sản Phẩm
-            </a>
-            <a
-              href="#orders"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('orders');
-              }}
-              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                activeTab === 'orders'
-                  ? 'text-zinc-900 border-b-2 border-zinc-900 font-semibold'
-                  : 'hover:text-zinc-900'
-              }`}
-            >
-              Đơn Hàng ({orders.length})
-            </a>
-            <a
-              href="#accounting"
-              onClick={(e) => {
-                e.preventDefault();
-                setActiveTab('accounting');
-              }}
-              className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
-                activeTab === 'accounting'
-                  ? 'text-zinc-900 border-b-2 border-zinc-900 font-semibold'
-                  : 'hover:text-zinc-900'
-              }`}
-            >
-              Kế Toán
-            </a>
+          {/* Zone 2: 4–5 concise single-line text navigation links from options */}
+          <nav
+            aria-label="Điều hướng chính"
+            className="flex items-center gap-6 text-sm font-medium text-stone-600 overflow-x-auto"
+          >
+            {navMenuItems.map((item, idx) => {
+              const isCurrent =
+                (viewMode === 'portal' &&
+                  item.type === 'home' &&
+                  !selectedCategory &&
+                  !selectedTag) ||
+                (viewMode === 'portal' &&
+                  item.type === 'category' &&
+                  selectedCategory === item.slug) ||
+                (viewMode === 'single' && activePost?.slug === item.slug);
+
+              return (
+                <a
+                  key={idx}
+                  href={`#${item.slug}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    handleNavMenuClick(item);
+                  }}
+                  className={`transition-colors whitespace-nowrap shrink-0 pb-0.5 ${
+                    isCurrent
+                      ? 'text-stone-900 border-b-2 border-stone-900 font-semibold'
+                      : 'hover:text-stone-900'
+                  }`}
+                >
+                  {item.label}
+                </a>
+              );
+            })}
           </nav>
 
-          {/* Zone 3: 1 primary action button ("Quản trị (Admin)") */}
+          {/* Zone 3: 1 primary action button (Quản trị WP-Admin) */}
           <div className="flex items-center shrink-0">
             <button
               type="button"
-              onClick={() => setIsAdminModalOpen(true)}
+              onClick={() => {
+                if (adminToken) {
+                  setAdminInitialEditPost(null);
+                  setViewMode(viewMode === 'wp-admin' ? 'portal' : 'wp-admin');
+                } else {
+                  setIsAdminModalOpen(true);
+                }
+              }}
               className={`px-4 py-2 text-xs font-semibold rounded-lg transition-colors whitespace-nowrap shrink-0 ${
-                adminToken
+                viewMode === 'wp-admin'
+                  ? 'bg-amber-900 text-white hover:bg-amber-950'
+                  : adminToken
                   ? 'bg-emerald-800 text-white hover:bg-emerald-900'
-                  : 'bg-zinc-900 text-white hover:bg-zinc-800'
+                  : 'bg-stone-900 text-white hover:bg-stone-800'
               }`}
             >
-              {adminToken ? 'Quản trị (Đã mở khóa)' : 'Quản trị (Admin)'}
+              {viewMode === 'wp-admin'
+                ? 'Xem Trang Độc Giả'
+                : adminToken
+                ? 'Quản trị WP-Admin'
+                : 'Quản trị (Admin)'}
             </button>
           </div>
         </div>
@@ -204,80 +297,103 @@ export default function App() {
 
       {/* Main Content Area */}
       <main className="flex-1">
-        {activeTab === 'store' && (
-          <StorefrontView
-            items={items}
-            dataSource={itemsSource}
-            cart={cart}
-            onAddToCart={handleAddToCart}
-            onOpenCartDrawer={() => setIsCartOpen(true)}
-            onNavigateTab={setActiveTab}
+        {viewMode === 'portal' && (
+          <PublicPortalView
+            posts={filteredPosts}
+            categories={categories}
+            tags={tags}
+            siteOptions={siteOptions}
+            dataSource={dataSource}
+            selectedCategory={selectedCategory}
+            selectedTag={selectedTag}
+            searchQuery={searchQuery}
+            onSelectCategory={(slug) => {
+              setSelectedCategory(slug);
+              setSelectedTag('');
+            }}
+            onSelectTag={(slug) => {
+              setSelectedTag(slug);
+              setSelectedCategory('');
+            }}
+            onSearchChange={setSearchQuery}
+            onOpenPost={handleOpenPostBySlug}
           />
         )}
 
-        {activeTab === 'cms' && (
-          <CmsCatalogView
-            items={items}
-            dataSource={itemsSource}
+        {viewMode === 'single' && activePost && (
+          <SingleArticleView
+            post={activePost}
+            comments={activePostComments}
+            relatedPosts={activeRelatedPosts}
+            siteOptions={siteOptions}
             adminToken={adminToken}
-            onRequestAuth={() => setIsAdminModalOpen(true)}
-            onRefreshItems={fetchItems}
+            onBack={() => setViewMode('portal')}
+            onSelectPost={handleOpenPostBySlug}
+            onSelectCategory={(slug) => setSelectedCategory(slug)}
+            onSelectTag={(slug) => setSelectedTag(slug)}
+            onEditInAdmin={(post) => {
+              setAdminInitialEditPost(post);
+              setViewMode('wp-admin');
+            }}
           />
         )}
 
-        {activeTab === 'orders' && (
-          <OrdersManagementView
-            orders={orders}
+        {viewMode === 'wp-admin' && adminToken && (
+          <WPAdminDashboardView
             adminToken={adminToken}
-            onRequestAuth={() => setIsAdminModalOpen(true)}
-            onRefreshAll={refreshAllData}
-          />
-        )}
-
-        {activeTab === 'accounting' && (
-          <AccountingLedgerView
-            items={items}
-            orders={orders}
-            ledger={ledger}
-            adminToken={adminToken}
-            onRequestAuth={() => setIsAdminModalOpen(true)}
-            onRefreshAll={refreshAllData}
+            posts={posts}
+            categories={categories}
+            tags={tags}
+            comments={comments}
+            mediaList={mediaList}
+            siteOptions={siteOptions}
+            initialEditPost={adminInitialEditPost}
+            onRefreshAll={refreshAll}
+            onViewPostInPublic={handleOpenPostBySlug}
           />
         )}
       </main>
 
-      {/* Clean Architectural Footer */}
-      <footer className="border-t border-zinc-200 bg-[#F3EFEA] py-8 px-6 text-xs text-zinc-600">
+      {/* Editorial Footer */}
+      <footer className="border-t border-stone-200 bg-[#F3EFEA] py-8 px-6 text-xs text-stone-600">
         <div className="max-w-[1360px] mx-auto flex flex-col sm:flex-row items-center justify-between gap-4">
           <div>
-            AURELIA ATELIER · Hệ Thống Bán Hàng, CMS, Quản Lý Đơn Hàng & Kế Toán Tài Chính
+            {siteOptions.site_title} · {siteOptions.site_tagline}
           </div>
-          <div className="flex items-center gap-4 font-mono-tabular text-zinc-500">
-            <span>Project: fullstack-cms-store-2026</span>
+          <div className="flex items-center gap-4 font-mono-tabular text-stone-500">
+            <a href="/sitemap.xml" target="_blank" rel="noreferrer" className="hover:underline">
+              Sitemap.xml
+            </a>
             <span>·</span>
-            <span>D1 · KV · R2</span>
+            <a href="/rss.xml" target="_blank" rel="noreferrer" className="hover:underline">
+              RSS 2.0
+            </a>
+            <span>·</span>
+            <button
+              type="button"
+              onClick={() => setIsAdminModalOpen(true)}
+              className="hover:text-stone-900 underline"
+            >
+              {adminToken ? 'Cấu hình Token' : 'Đăng nhập Admin'}
+            </button>
           </div>
         </div>
       </footer>
 
-      {/* Admin Token Authentication Modal */}
+      {/* Admin Token Modal */}
       <AdminAuthModal
         isOpen={isAdminModalOpen}
         onClose={() => setIsAdminModalOpen(false)}
         adminToken={adminToken}
-        onAuthenticated={(token) => setAdminToken(token)}
-        onLogout={() => setAdminToken(null)}
-      />
-
-      {/* Slide-Over Cart & Checkout Drawer */}
-      <CartCheckoutDrawer
-        isOpen={isCartOpen}
-        onClose={() => setIsCartOpen(false)}
-        cart={cart}
-        onUpdateQty={handleUpdateCartQty}
-        onRemoveItem={handleRemoveCartItem}
-        onClearCart={() => setCart([])}
-        onOrderSuccess={refreshAllData}
+        onAuthenticated={async (token) => {
+          setAdminToken(token);
+          await fetchAdminData(token);
+          setViewMode('wp-admin');
+        }}
+        onLogout={() => {
+          setAdminToken(null);
+          setViewMode('portal');
+        }}
       />
     </div>
   );

@@ -1,8 +1,11 @@
-// Pure TypeScript types for Cloudflare Worker without importing Node.js libraries
+// Pure TypeScript Cloudflare Worker (No Node.js built-in imports)
+import { generateVietnameseSlug, buildSitemapXml, buildRssXml } from './utils/wpHelpers';
+import { WPPost, WPTerm, WPSiteOptions } from './types';
+
 export interface D1PreparedStatement {
   bind(...values: unknown[]): D1PreparedStatement;
   all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
-  run(): Promise<{ success: boolean; meta: Record<string, unknown> }>;
+  run(): Promise<{ success: boolean; meta: { last_row_id?: number } & Record<string, unknown> }>;
   first<T = Record<string, unknown>>(): Promise<T | null>;
 }
 
@@ -11,8 +14,8 @@ export interface D1Database {
 }
 
 export interface KVNamespace {
-  get<T = unknown>(key: string, type: "json"): Promise<T | null>;
-  get(key: string, type?: "text"): Promise<string | null>;
+  get<T = unknown>(key: string, type: 'json'): Promise<T | null>;
+  get(key: string, type?: 'text'): Promise<string | null>;
   put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
   delete(key: string): Promise<void>;
 }
@@ -30,6 +33,7 @@ export interface R2Bucket {
     options?: { httpMetadata?: { contentType?: string } }
   ): Promise<void>;
   get(key: string): Promise<R2ObjectBody | null>;
+  delete(key: string): Promise<void>;
 }
 
 export interface Fetcher {
@@ -49,22 +53,22 @@ export interface Env {
 }
 
 const CORS_HEADERS = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
+  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
 };
 
 function jsonResponse(data: unknown, status = 200): Response {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { ...CORS_HEADERS, "Content-Type": "application/json" },
+    headers: { ...CORS_HEADERS, 'Content-Type': 'application/json' },
   });
 }
 
 export function verifyAdminToken(request: Request, env: Env): boolean {
   if (!env.ADMIN_TOKEN) return false;
-  const authHeader = request.headers.get("Authorization");
-  if (!authHeader || !authHeader.startsWith("Bearer ")) return false;
+  const authHeader = request.headers.get('Authorization');
+  if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
 
   const token = authHeader.slice(7).trim();
   if (token.length !== env.ADMIN_TOKEN.length) return false;
@@ -76,290 +80,653 @@ export function verifyAdminToken(request: Request, env: Env): boolean {
   return mismatch === 0;
 }
 
+async function purgeWpCaches(env: Env): Promise<void> {
+  const keysToClear = [
+    'wp:cache:posts:default',
+    'wp:cache:taxonomies',
+    'wp:cache:settings',
+  ];
+  await Promise.all(keysToClear.map((k) => env.KV.delete(k)));
+}
+
+async function hydratePostsWithTerms(env: Env, rawPosts: Record<string, unknown>[]): Promise<WPPost[]> {
+  if (rawPosts.length === 0) return [];
+  const { results: allMappings } = await env.DB.prepare(
+    'SELECT pt.post_id, t.id, t.name, t.slug, t.taxonomy, t.description FROM post_terms pt JOIN terms t ON pt.term_id = t.id'
+  ).all<{
+    post_id: number;
+    id: number;
+    name: string;
+    slug: string;
+    taxonomy: 'category' | 'tag';
+    description: string;
+  }>();
+
+  return rawPosts.map((row) => {
+    const postId = Number(row.id);
+    const termsForPost = allMappings.filter((m) => Number(m.post_id) === postId);
+    const categories: WPTerm[] = termsForPost
+      .filter((t) => t.taxonomy === 'category')
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        taxonomy: 'category',
+        description: t.description,
+      }));
+    const tags: WPTerm[] = termsForPost
+      .filter((t) => t.taxonomy === 'tag')
+      .map((t) => ({
+        id: t.id,
+        name: t.name,
+        slug: t.slug,
+        taxonomy: 'tag',
+        description: t.description,
+      }));
+
+    return {
+      id: postId,
+      title: String(row.title || ''),
+      slug: String(row.slug || ''),
+      excerpt: String(row.excerpt || ''),
+      content: String(row.content || ''),
+      featured_image: String(row.featured_image || ''),
+      post_type: (row.post_type as 'post' | 'page') || 'post',
+      status: (row.status as 'publish' | 'draft' | 'trash') || 'publish',
+      author_name: String(row.author_name || 'Ban Biên Tập Aurelia'),
+      view_count: Number(row.view_count || 0),
+      seo_title: String(row.seo_title || ''),
+      seo_description: String(row.seo_description || ''),
+      published_at: String(row.published_at || ''),
+      created_at: String(row.created_at || ''),
+      updated_at: String(row.updated_at || ''),
+      categories,
+      tags,
+    };
+  });
+}
+
+async function loadSiteOptionsFromD1(env: Env): Promise<WPSiteOptions> {
+  const { results } = await env.DB.prepare('SELECT option_name, option_value FROM options').all<{
+    option_name: string;
+    option_value: string;
+  }>();
+  const map: Record<string, string> = {};
+  for (const r of results) {
+    map[r.option_name] = r.option_value;
+  }
+  let navMenu = [];
+  try {
+    navMenu = JSON.parse(map.navigation_menu || '[]');
+  } catch {
+    navMenu = [];
+  }
+  return {
+    site_title: map.site_title || 'AURELIA CHRONICLE',
+    site_tagline: map.site_tagline || 'Tạp Chí Kiến Trúc, Nghệ Thuật Chế Tác & Hạ Tầng Số Cloudflare Edge',
+    site_logo: map.site_logo || '/src/assets/images/hero_flagship_interior_1796113302047.jpg',
+    navigation_menu: navMenu,
+    header_script: map.header_script || '',
+    footer_script: map.footer_script || '',
+  };
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method;
 
-    if (method === "OPTIONS") {
+    if (method === 'OPTIONS') {
       return new Response(null, { headers: CORS_HEADERS });
     }
 
-    if (path.startsWith("/api/")) {
+    // --- Dynamic SEO XML Sitemap & RSS 2.0 Feed ---
+    if (path === '/sitemap.xml' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        "SELECT * FROM posts WHERE status = 'publish' ORDER BY published_at DESC"
+      ).all();
+      const posts = await hydratePostsWithTerms(env, results);
+      const xml = buildSitemapXml(url.origin, posts);
+      return new Response(xml, {
+        status: 200,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/xml; charset=utf-8' },
+      });
+    }
+
+    if (path === '/rss.xml' && method === 'GET') {
+      const { results } = await env.DB.prepare(
+        "SELECT * FROM posts WHERE status = 'publish' AND post_type = 'post' ORDER BY published_at DESC"
+      ).all();
+      const posts = await hydratePostsWithTerms(env, results);
+      const options = await loadSiteOptionsFromD1(env);
+      const xml = buildRssXml(url.origin, options, posts);
+      return new Response(xml, {
+        status: 200,
+        headers: { ...CORS_HEADERS, 'Content-Type': 'application/rss+xml; charset=utf-8' },
+      });
+    }
+
+    if (path.startsWith('/api/')) {
       try {
-        if (path === "/api/auth/verify" && method === "POST") {
+        // 1. Admin Auth Verification
+        if (path === '/api/auth/verify' && method === 'POST') {
           return verifyAdminToken(request, env)
             ? jsonResponse({ success: true })
-            : jsonResponse({ success: false, error: "Sai Admin Token" }, 401);
+            : jsonResponse({ success: false, error: 'Sai Admin Token' }, 401);
         }
 
-        // Allow public order checkout on POST /api/orders/checkout; all other POST, PUT, DELETE and /api/upload require Bearer <ADMIN_TOKEN>
-        const isPublicCheckout = path === "/api/orders/checkout" && method === "POST";
-        if ((["POST", "PUT", "DELETE"].includes(method) || path === "/api/upload") && !isPublicCheckout && !verifyAdminToken(request, env)) {
-          return jsonResponse({ success: false, error: "Unauthorized" }, 401);
+        // Enforce Bearer ADMIN_TOKEN on all /api/admin/* routes, /api/upload, and mutating methods except public comment creation
+        const isPublicCommentPost = path === '/api/wp/comments' && method === 'POST';
+        const requiresAdmin =
+          path.startsWith('/api/admin/') ||
+          path === '/api/upload' ||
+          (['POST', 'PUT', 'DELETE'].includes(method) && !isPublicCommentPost);
+
+        if (requiresAdmin && !verifyAdminToken(request, env)) {
+          return jsonResponse({ success: false, error: 'Unauthorized: Yêu cầu Bearer ADMIN_TOKEN' }, 401);
         }
 
-        // --- ITEMS (CMS CATALOG) ---
-        if (path === "/api/items" && method === "GET") {
-          const cacheKey = "cache:items:all";
-          const cached = await env.KV.get(cacheKey, "json");
-          if (cached) return jsonResponse({ source: "KV_CACHE", data: cached });
+        // ====================================================================
+        // PUBLIC WORDPRESS CONTENT APIs (WITH CLOUDFLARE KV EDGE CACHE)
+        // ====================================================================
 
-          const { results } = await env.DB.prepare("SELECT * FROM items ORDER BY id DESC").all();
-          ctx.waitUntil(env.KV.put(cacheKey, JSON.stringify(results), { expirationTtl: 300 }));
-          return jsonResponse({ source: "D1_DATABASE", data: results });
-        }
+        // GET /api/wp/posts
+        if (path === '/api/wp/posts' && method === 'GET') {
+          const page = Math.max(1, Number(url.searchParams.get('page') || 1));
+          const limit = Math.max(1, Math.min(50, Number(url.searchParams.get('limit') || 20)));
+          const categorySlug = (url.searchParams.get('category') || '').trim();
+          const tagSlug = (url.searchParams.get('tag') || '').trim();
+          const search = (url.searchParams.get('search') || '').trim().toLowerCase();
+          const postType = (url.searchParams.get('post_type') || 'post').trim();
 
-        if (path === "/api/items" && method === "POST") {
-          const body = (await request.json()) as {
-            title?: string;
-            description?: string;
-            image_url?: string;
-            status?: string;
-            sku?: string;
-            category?: string;
-            price?: number;
-            cost_price?: number;
-            stock?: number;
-            featured?: number;
-            specs?: string;
+          const isDefaultQuery =
+            page === 1 && !categorySlug && !tagSlug && !search && postType === 'post';
+
+          if (isDefaultQuery) {
+            const cached = await env.KV.get('wp:cache:posts:default', 'json');
+            if (cached) {
+              return jsonResponse({ source: 'KV_CACHE', ...(cached as Record<string, unknown>) });
+            }
+          }
+
+          const { results } = await env.DB.prepare(
+            "SELECT * FROM posts WHERE status = 'publish' ORDER BY published_at DESC"
+          ).all();
+          let allPosts = await hydratePostsWithTerms(env, results);
+
+          if (postType !== 'all') {
+            allPosts = allPosts.filter((p) => p.post_type === postType);
+          }
+          if (categorySlug) {
+            allPosts = allPosts.filter((p) => p.categories.some((c) => c.slug === categorySlug));
+          }
+          if (tagSlug) {
+            allPosts = allPosts.filter((p) => p.tags.some((t) => t.slug === tagSlug));
+          }
+          if (search) {
+            allPosts = allPosts.filter(
+              (p) =>
+                p.title.toLowerCase().includes(search) ||
+                p.excerpt.toLowerCase().includes(search) ||
+                p.content.toLowerCase().includes(search)
+            );
+          }
+
+          const total = allPosts.length;
+          const totalPages = Math.max(1, Math.ceil(total / limit));
+          const paginated = allPosts.slice((page - 1) * limit, page * limit);
+
+          const payload = {
+            data: paginated,
+            meta: { total, page, limit, totalPages },
           };
-          if (!body.title) return jsonResponse({ error: "Thiếu title" }, 400);
+
+          if (isDefaultQuery) {
+            ctx.waitUntil(
+              env.KV.put('wp:cache:posts:default', JSON.stringify(payload), { expirationTtl: 600 })
+            );
+          }
+
+          return jsonResponse({ source: 'D1_DATABASE', ...payload });
+        }
+
+        // GET /api/wp/posts/:slug
+        if (path.startsWith('/api/wp/posts/') && method === 'GET') {
+          const slug = decodeURIComponent(path.replace('/api/wp/posts/', '').trim());
+          const rawPost = await env.DB.prepare('SELECT * FROM posts WHERE slug = ?')
+            .bind(slug)
+            .first();
+
+          if (!rawPost) {
+            return jsonResponse({ error: 'Không tìm thấy bài viết hoặc trang' }, 404);
+          }
+
+          // Increment view_count in D1
+          await env.DB.prepare('UPDATE posts SET view_count = view_count + 1 WHERE id = ?')
+            .bind(rawPost.id)
+            .run();
+          rawPost.view_count = Number(rawPost.view_count || 0) + 1;
+
+          const [post] = await hydratePostsWithTerms(env, [rawPost]);
+
+          // Approved comments for this post
+          const { results: comments } = await env.DB.prepare(
+            "SELECT * FROM comments WHERE post_id = ? AND status = 'approved' ORDER BY created_at DESC"
+          )
+            .bind(post.id)
+            .all();
+
+          // Related posts sharing category
+          const { results: allPublishedRaw } = await env.DB.prepare(
+            "SELECT * FROM posts WHERE status = 'publish' AND post_type = 'post' AND id != ? ORDER BY published_at DESC LIMIT 6"
+          )
+            .bind(post.id)
+            .all();
+          const candidates = await hydratePostsWithTerms(env, allPublishedRaw);
+          const primaryCatSlug = post.categories[0]?.slug;
+          const related = primaryCatSlug
+            ? candidates.filter((c) => c.categories.some((cat) => cat.slug === primaryCatSlug)).slice(0, 3)
+            : candidates.slice(0, 3);
+
+          return jsonResponse({
+            source: 'D1_DATABASE',
+            data: post,
+            comments,
+            related: related.length > 0 ? related : candidates.slice(0, 3),
+          });
+        }
+
+        // GET /api/wp/taxonomies
+        if (path === '/api/wp/taxonomies' && method === 'GET') {
+          const cached = await env.KV.get('wp:cache:taxonomies', 'json');
+          if (cached) {
+            return jsonResponse({ source: 'KV_CACHE', ...(cached as Record<string, unknown>) });
+          }
+
+          const { results: terms } = await env.DB.prepare(
+            'SELECT t.*, COUNT(pt.post_id) as count FROM terms t LEFT JOIN post_terms pt ON t.id = pt.term_id GROUP BY t.id ORDER BY t.id ASC'
+          ).all<WPTerm>();
+
+          const categories = terms.filter((t) => t.taxonomy === 'category');
+          const tags = terms.filter((t) => t.taxonomy === 'tag');
+          const payload = { categories, tags };
+
+          ctx.waitUntil(
+            env.KV.put('wp:cache:taxonomies', JSON.stringify(payload), { expirationTtl: 600 })
+          );
+          return jsonResponse({ source: 'D1_DATABASE', ...payload });
+        }
+
+        // GET /api/wp/settings
+        if (path === '/api/wp/settings' && method === 'GET') {
+          const cached = await env.KV.get('wp:cache:settings', 'json');
+          if (cached) {
+            return jsonResponse({ source: 'KV_CACHE', data: cached });
+          }
+          const options = await loadSiteOptionsFromD1(env);
+          ctx.waitUntil(
+            env.KV.put('wp:cache:settings', JSON.stringify(options), { expirationTtl: 600 })
+          );
+          return jsonResponse({ source: 'D1_DATABASE', data: options });
+        }
+
+        // POST /api/wp/comments (Public reader comment submission with basic anti-spam)
+        if (path === '/api/wp/comments' && method === 'POST') {
+          const body = (await request.json()) as {
+            post_id?: number;
+            author_name?: string;
+            author_email?: string;
+            content?: string;
+            honeypot?: string;
+          };
+
+          if (body.honeypot) {
+            return jsonResponse({ error: 'Phát hiện spam tự động' }, 400);
+          }
+          if (!body.post_id || !body.author_name?.trim() || !body.author_email?.trim() || !body.content?.trim()) {
+            return jsonResponse({ error: 'Vui lòng nhập đầy đủ Họ tên, Email và Nội dung bình luận' }, 400);
+          }
+
+          const textLower = body.content.toLowerCase();
+          const isSpam =
+            textLower.includes('casino') ||
+            textLower.includes('viagra') ||
+            (textLower.match(/https?:\/\//g) || []).length > 2;
+
+          const initialStatus = isSpam ? 'spam' : 'pending';
 
           const res = await env.DB.prepare(
-            "INSERT INTO items (title, description, image_url, status, sku, category, price, cost_price, stock, featured, specs) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            'INSERT INTO comments (post_id, author_name, author_email, content, status) VALUES (?, ?, ?, ?, ?)'
           )
             .bind(
-              body.title,
-              body.description || "",
-              body.image_url || "",
-              body.status || "active",
-              body.sku || `AUR-${Date.now().toString().slice(-4)}`,
-              body.category || "Nội Thất & Kiến Trúc",
-              Number(body.price || 0),
-              Number(body.cost_price || 0),
-              Number(body.stock ?? 10),
-              Number(body.featured || 0),
-              body.specs || ""
+              Number(body.post_id),
+              body.author_name.trim(),
+              body.author_email.trim(),
+              body.content.trim(),
+              initialStatus
             )
             .run();
 
-          ctx.waitUntil(env.KV.delete("cache:items:all"));
-          return jsonResponse({ success: true, meta: res.meta }, 201);
+          return jsonResponse(
+            {
+              success: true,
+              status: initialStatus,
+              message:
+                initialStatus === 'pending'
+                  ? 'Bình luận của bạn đã được ghi nhận và đang chờ Ban biên tập phê duyệt.'
+                  : 'Bình luận đã được đưa vào bộ lọc kiểm duyệt.',
+              meta: res.meta,
+            },
+            201
+          );
         }
 
-        if (path === "/api/items" && method === "PUT") {
-          const id = url.searchParams.get("id");
+        // ====================================================================
+        // ADMIN CMS APIs (PROTECTED BY BEARER ADMIN_TOKEN)
+        // ====================================================================
+
+        // GET /api/admin/posts (All statuses & types for WP-Admin)
+        if (path === '/api/admin/posts' && method === 'GET') {
+          const { results } = await env.DB.prepare('SELECT * FROM posts ORDER BY id DESC').all();
+          const hydrated = await hydratePostsWithTerms(env, results);
+          return jsonResponse({ source: 'D1_DATABASE', data: hydrated });
+        }
+
+        // POST /api/admin/posts
+        if (path === '/api/admin/posts' && method === 'POST') {
           const body = (await request.json()) as {
             title?: string;
-            description?: string;
-            image_url?: string;
-            status?: string;
-            sku?: string;
-            category?: string;
-            price?: number;
-            cost_price?: number;
-            stock?: number;
-            featured?: number;
-            specs?: string;
+            slug?: string;
+            excerpt?: string;
+            content?: string;
+            featured_image?: string;
+            post_type?: 'post' | 'page';
+            status?: 'publish' | 'draft' | 'trash';
+            author_name?: string;
+            seo_title?: string;
+            seo_description?: string;
+            category_ids?: number[];
+            tag_ids?: number[];
           };
-          if (!id || !body.title) return jsonResponse({ error: "Thiếu id hoặc title" }, 400);
 
-          await env.DB.prepare(
-            "UPDATE items SET title = ?, description = ?, image_url = ?, status = ?, sku = ?, category = ?, price = ?, cost_price = ?, stock = ?, featured = ?, specs = ? WHERE id = ?"
+          if (!body.title?.trim()) {
+            return jsonResponse({ error: 'Tiêu đề bài viết không được để trống' }, 400);
+          }
+
+          const finalSlug =
+            generateVietnameseSlug(body.slug || body.title) || `bai-viet-${Date.now()}`;
+
+          const res = await env.DB.prepare(
+            'INSERT INTO posts (title, slug, excerpt, content, featured_image, post_type, status, author_name, seo_title, seo_description) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
           )
             .bind(
-              body.title,
-              body.description || "",
-              body.image_url || "",
-              body.status || "active",
-              body.sku || "AUR-001",
-              body.category || "Nội Thất & Kiến Trúc",
-              Number(body.price || 0),
-              Number(body.cost_price || 0),
-              Number(body.stock ?? 10),
-              Number(body.featured || 0),
-              body.specs || "",
+              body.title.trim(),
+              finalSlug,
+              body.excerpt || '',
+              body.content || '',
+              body.featured_image || '',
+              body.post_type || 'post',
+              body.status || 'publish',
+              body.author_name || 'Ban Biên Tập Aurelia',
+              body.seo_title || body.title.trim(),
+              body.seo_description || body.excerpt || ''
+            )
+            .run();
+
+          const newPostId = Number(res.meta?.last_row_id || 0);
+          const termIds = [...(body.category_ids || []), ...(body.tag_ids || [])];
+          for (const tid of termIds) {
+            await env.DB.prepare('INSERT OR IGNORE INTO post_terms (post_id, term_id) VALUES (?, ?)')
+              .bind(newPostId, Number(tid))
+              .run();
+          }
+
+          ctx.waitUntil(purgeWpCaches(env));
+          return jsonResponse({ success: true, id: newPostId, slug: finalSlug }, 201);
+        }
+
+        // PUT /api/admin/posts/:id
+        if (path.startsWith('/api/admin/posts/') && method === 'PUT') {
+          const id = Number(path.replace('/api/admin/posts/', ''));
+          const body = (await request.json()) as {
+            title?: string;
+            slug?: string;
+            excerpt?: string;
+            content?: string;
+            featured_image?: string;
+            post_type?: 'post' | 'page';
+            status?: 'publish' | 'draft' | 'trash';
+            author_name?: string;
+            seo_title?: string;
+            seo_description?: string;
+            category_ids?: number[];
+            tag_ids?: number[];
+          };
+
+          if (!id || !body.title?.trim()) {
+            return jsonResponse({ error: 'Thiếu ID hoặc tiêu đề bài viết' }, 400);
+          }
+
+          const finalSlug = generateVietnameseSlug(body.slug || body.title) || `bai-viet-${id}`;
+
+          await env.DB.prepare(
+            'UPDATE posts SET title = ?, slug = ?, excerpt = ?, content = ?, featured_image = ?, post_type = ?, status = ?, author_name = ?, seo_title = ?, seo_description = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?'
+          )
+            .bind(
+              body.title.trim(),
+              finalSlug,
+              body.excerpt || '',
+              body.content || '',
+              body.featured_image || '',
+              body.post_type || 'post',
+              body.status || 'publish',
+              body.author_name || 'Ban Biên Tập Aurelia',
+              body.seo_title || body.title.trim(),
+              body.seo_description || body.excerpt || '',
               id
             )
             .run();
 
-          ctx.waitUntil(env.KV.delete("cache:items:all"));
-          return jsonResponse({ success: true });
-        }
-
-        if (path === "/api/items" && method === "DELETE") {
-          const id = url.searchParams.get("id");
-          if (!id) return jsonResponse({ error: "Thiếu id" }, 400);
-
-          await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(id).run();
-          ctx.waitUntil(env.KV.delete("cache:items:all"));
-          return jsonResponse({ success: true });
-        }
-
-        // --- ORDERS (QUẢN LÝ ĐƠN HÀNG) ---
-        if (path === "/api/orders" && method === "GET") {
-          const { results } = await env.DB.prepare("SELECT * FROM orders ORDER BY id DESC").all();
-          return jsonResponse({ source: "D1_DATABASE", data: results });
-        }
-
-        if ((path === "/api/orders" || path === "/api/orders/checkout") && method === "POST") {
-          const body = (await request.json()) as {
-            order_code?: string;
-            customer_name?: string;
-            customer_phone?: string;
-            customer_email?: string;
-            shipping_address?: string;
-            payment_method?: string;
-            payment_status?: string;
-            order_status?: string;
-            items_json?: string;
-            subtotal?: number;
-            shipping_fee?: number;
-            discount_amount?: number;
-            tax_amount?: number;
-            total_amount?: number;
-            total_cogs?: number;
-            note?: string;
-          };
-
-          if (!body.customer_name || !body.customer_phone || !body.shipping_address) {
-            return jsonResponse({ error: "Thiếu thông tin khách hàng hoặc địa chỉ giao hàng" }, 400);
+          if (Array.isArray(body.category_ids) || Array.isArray(body.tag_ids)) {
+            await env.DB.prepare('DELETE FROM post_terms WHERE post_id = ?').bind(id).run();
+            const termIds = [...(body.category_ids || []), ...(body.tag_ids || [])];
+            for (const tid of termIds) {
+              await env.DB.prepare('INSERT OR IGNORE INTO post_terms (post_id, term_id) VALUES (?, ?)')
+                .bind(id, Number(tid))
+                .run();
+            }
           }
 
-          const orderCode = body.order_code || `ORD-${Date.now().toString().slice(-6)}`;
-          const res = await env.DB.prepare(
-            "INSERT INTO orders (order_code, customer_name, customer_phone, customer_email, shipping_address, payment_method, payment_status, order_status, items_json, subtotal, shipping_fee, discount_amount, tax_amount, total_amount, total_cogs, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
-          )
-            .bind(
-              orderCode,
-              body.customer_name,
-              body.customer_phone,
-              body.customer_email || "",
-              body.shipping_address,
-              body.payment_method || "COD",
-              body.payment_status || "unpaid",
-              body.order_status || "pending",
-              body.items_json || "[]",
-              Number(body.subtotal || 0),
-              Number(body.shipping_fee || 0),
-              Number(body.discount_amount || 0),
-              Number(body.tax_amount || 0),
-              Number(body.total_amount || 0),
-              Number(body.total_cogs || 0),
-              body.note || ""
-            )
-            .run();
-
-          return jsonResponse({ success: true, order_code: orderCode, meta: res.meta }, 201);
+          ctx.waitUntil(purgeWpCaches(env));
+          return jsonResponse({ success: true, slug: finalSlug });
         }
 
-        if (path === "/api/orders" && method === "PUT") {
-          const id = url.searchParams.get("id");
-          const body = (await request.json()) as {
-            order_status?: string;
-            payment_status?: string;
-            note?: string;
-          };
-          if (!id) return jsonResponse({ error: "Thiếu id đơn hàng" }, 400);
+        // DELETE /api/admin/posts/:id
+        if (path.startsWith('/api/admin/posts/') && method === 'DELETE') {
+          const id = Number(path.replace('/api/admin/posts/', ''));
+          if (!id) return jsonResponse({ error: 'Thiếu ID bài viết' }, 400);
 
-          await env.DB.prepare(
-            "UPDATE orders SET order_status = COALESCE(?, order_status), payment_status = COALESCE(?, payment_status), note = COALESCE(?, note) WHERE id = ?"
-          )
-            .bind(body.order_status ?? null, body.payment_status ?? null, body.note ?? null, id)
-            .run();
+          await env.DB.prepare('DELETE FROM post_terms WHERE post_id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM comments WHERE post_id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM posts WHERE id = ?').bind(id).run();
 
+          ctx.waitUntil(purgeWpCaches(env));
           return jsonResponse({ success: true });
         }
 
-        if (path === "/api/orders" && method === "DELETE") {
-          const id = url.searchParams.get("id");
-          if (!id) return jsonResponse({ error: "Thiếu id đơn hàng" }, 400);
-
-          await env.DB.prepare("DELETE FROM orders WHERE id = ?").bind(id).run();
-          return jsonResponse({ success: true });
-        }
-
-        // --- ACCOUNTING LEDGER (SỔ CÁI KẾ TOÁN) ---
-        if (path === "/api/ledger" && method === "GET") {
-          const { results } = await env.DB.prepare("SELECT * FROM ledger_entries ORDER BY id DESC").all();
-          return jsonResponse({ source: "D1_DATABASE", data: results });
-        }
-
-        if (path === "/api/ledger" && method === "POST") {
+        // POST /api/admin/terms
+        if (path === '/api/admin/terms' && method === 'POST') {
           const body = (await request.json()) as {
-            voucher_code?: string;
-            entry_type?: string;
-            category?: string;
-            amount?: number;
+            name?: string;
+            slug?: string;
+            taxonomy?: 'category' | 'tag';
             description?: string;
-            reference_code?: string;
-            payment_account?: string;
-            entry_date?: string;
           };
-          if (!body.description || !body.amount) {
-            return jsonResponse({ error: "Thiếu diễn giải hoặc số tiền" }, 400);
+          if (!body.name?.trim()) {
+            return jsonResponse({ error: 'Thiếu tên chuyên mục hoặc thẻ' }, 400);
           }
 
-          const voucherCode = body.voucher_code || `PT-${Date.now().toString().slice(-6)}`;
+          const finalSlug = generateVietnameseSlug(body.slug || body.name);
           const res = await env.DB.prepare(
-            "INSERT INTO ledger_entries (voucher_code, entry_type, category, amount, description, reference_code, payment_account, entry_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+            'INSERT INTO terms (name, slug, taxonomy, description) VALUES (?, ?, ?, ?)'
           )
             .bind(
-              voucherCode,
-              body.entry_type || "RECEIPT",
-              body.category || "Doanh Thu Bán Hàng",
-              Number(body.amount),
-              body.description,
-              body.reference_code || "",
-              body.payment_account || "Ngân Hàng (ACB/VCB)",
-              body.entry_date || new Date().toISOString().slice(0, 10)
+              body.name.trim(),
+              finalSlug,
+              body.taxonomy === 'tag' ? 'tag' : 'category',
+              body.description || ''
             )
             .run();
 
-          return jsonResponse({ success: true, voucher_code: voucherCode, meta: res.meta }, 201);
+          ctx.waitUntil(purgeWpCaches(env));
+          return jsonResponse({ success: true, meta: res.meta, slug: finalSlug }, 201);
         }
 
-        if (path === "/api/ledger" && method === "DELETE") {
-          const id = url.searchParams.get("id");
-          if (!id) return jsonResponse({ error: "Thiếu id bút toán" }, 400);
+        // DELETE /api/admin/terms/:id
+        if (path.startsWith('/api/admin/terms/') && method === 'DELETE') {
+          const id = Number(path.replace('/api/admin/terms/', ''));
+          if (!id) return jsonResponse({ error: 'Thiếu ID term' }, 400);
 
-          await env.DB.prepare("DELETE FROM ledger_entries WHERE id = ?").bind(id).run();
+          await env.DB.prepare('DELETE FROM post_terms WHERE term_id = ?').bind(id).run();
+          await env.DB.prepare('DELETE FROM terms WHERE id = ?').bind(id).run();
+
+          ctx.waitUntil(purgeWpCaches(env));
           return jsonResponse({ success: true });
         }
 
-        // --- R2 OBJECT STORAGE UPLOAD & SERVE ---
-        if (path === "/api/upload" && method === "POST") {
+        // GET /api/admin/comments
+        if (path === '/api/admin/comments' && method === 'GET') {
+          const { results } = await env.DB.prepare(
+            'SELECT c.*, p.title as post_title, p.slug as post_slug FROM comments c LEFT JOIN posts p ON c.post_id = p.id ORDER BY c.id DESC'
+          ).all();
+          return jsonResponse({ data: results });
+        }
+
+        // PUT /api/admin/comments/:id
+        if (path.startsWith('/api/admin/comments/') && method === 'PUT') {
+          const id = Number(path.replace('/api/admin/comments/', ''));
+          const body = (await request.json()) as { status?: 'approved' | 'pending' | 'spam' };
+          if (!id || !body.status) return jsonResponse({ error: 'Thiếu ID hoặc trạng thái' }, 400);
+
+          await env.DB.prepare('UPDATE comments SET status = ? WHERE id = ?')
+            .bind(body.status, id)
+            .run();
+          return jsonResponse({ success: true });
+        }
+
+        // DELETE /api/admin/comments/:id
+        if (path.startsWith('/api/admin/comments/') && method === 'DELETE') {
+          const id = Number(path.replace('/api/admin/comments/', ''));
+          if (!id) return jsonResponse({ error: 'Thiếu ID bình luận' }, 400);
+
+          await env.DB.prepare('DELETE FROM comments WHERE id = ?').bind(id).run();
+          return jsonResponse({ success: true });
+        }
+
+        // GET /api/admin/media
+        if (path === '/api/admin/media' && method === 'GET') {
+          const { results } = await env.DB.prepare('SELECT * FROM media ORDER BY id DESC').all();
+          return jsonResponse({ data: results });
+        }
+
+        // POST /api/admin/media (or /api/upload) -> Upload to R2 & record in D1 media table
+        if ((path === '/api/admin/media' || path === '/api/upload') && method === 'POST') {
           const formData = await request.formData();
-          const file = formData.get("file") as File | null;
-          if (!file) return jsonResponse({ error: "Không có file" }, 400);
+          const file = formData.get('file') as File | null;
+          const altText = String(formData.get('alt_text') || '');
+          if (!file) return jsonResponse({ error: 'Không có file tải lên' }, 400);
 
-          const ext = file.name.split(".").pop() || "bin";
+          const ext = file.name.split('.').pop() || 'bin';
           const fileKey = `uploads/${Date.now()}-${crypto.randomUUID()}.${ext}`;
+          const fileUrl = `/api/files/${fileKey}`;
+          const arrayBuffer = await file.arrayBuffer();
 
-          await env.R2.put(fileKey, await file.arrayBuffer(), {
-            httpMetadata: { contentType: file.type || "application/octet-stream" },
+          await env.R2.put(fileKey, arrayBuffer, {
+            httpMetadata: { contentType: file.type || 'application/octet-stream' },
           });
 
-          return jsonResponse({ success: true, key: fileKey, url: `/api/files/${fileKey}` });
+          const res = await env.DB.prepare(
+            'INSERT INTO media (file_name, file_key, file_url, file_type, file_size, alt_text) VALUES (?, ?, ?, ?, ?, ?)'
+          )
+            .bind(
+              file.name,
+              fileKey,
+              fileUrl,
+              file.type || 'image/jpeg',
+              arrayBuffer.byteLength,
+              altText || file.name
+            )
+            .run();
+
+          return jsonResponse(
+            {
+              success: true,
+              id: res.meta?.last_row_id,
+              key: fileKey,
+              url: fileUrl,
+            },
+            201
+          );
         }
 
-        if (path.startsWith("/api/files/") && method === "GET") {
-          const fileKey = path.replace("/api/files/", "");
+        // DELETE /api/admin/media/:id -> Synchronously delete from R2 and D1
+        if (path.startsWith('/api/admin/media/') && method === 'DELETE') {
+          const id = Number(path.replace('/api/admin/media/', ''));
+          if (!id) return jsonResponse({ error: 'Thiếu ID media' }, 400);
+
+          const mediaItem = await env.DB.prepare('SELECT * FROM media WHERE id = ?')
+            .bind(id)
+            .first<{ file_key: string }>();
+
+          if (mediaItem?.file_key && !mediaItem.file_key.startsWith('seed/')) {
+            await env.R2.delete(mediaItem.file_key);
+          }
+          await env.DB.prepare('DELETE FROM media WHERE id = ?').bind(id).run();
+          return jsonResponse({ success: true });
+        }
+
+        // PUT /api/admin/settings
+        if (path === '/api/admin/settings' && method === 'PUT') {
+          const body = (await request.json()) as Partial<WPSiteOptions>;
+
+          const entries: [string, string][] = [
+            ['site_title', String(body.site_title || 'AURELIA CHRONICLE')],
+            ['site_tagline', String(body.site_tagline || '')],
+            ['site_logo', String(body.site_logo || '')],
+            ['navigation_menu', JSON.stringify(body.navigation_menu || [])],
+            ['header_script', String(body.header_script || '')],
+            ['footer_script', String(body.footer_script || '')],
+          ];
+
+          for (const [k, v] of entries) {
+            await env.DB.prepare(
+              'INSERT INTO options (option_name, option_value) VALUES (?, ?) ON CONFLICT(option_name) DO UPDATE SET option_value = excluded.option_value'
+            )
+              .bind(k, v)
+              .run();
+          }
+
+          ctx.waitUntil(purgeWpCaches(env));
+          return jsonResponse({ success: true });
+        }
+
+        // GET /api/files/* -> Serve R2 object
+        if (path.startsWith('/api/files/') && method === 'GET') {
+          const fileKey = path.replace('/api/files/', '');
           const object = await env.R2.get(fileKey);
-          if (!object) return jsonResponse({ error: "Không tìm thấy file" }, 404);
+          if (!object) return jsonResponse({ error: 'Không tìm thấy file trên R2' }, 404);
 
           const headers = new Headers(CORS_HEADERS);
           object.writeHttpMetadata(headers);
-          headers.set("etag", object.httpEtag);
-          headers.set("Cache-Control", "public, max-age=86400");
+          headers.set('etag', object.httpEtag);
+          headers.set('Cache-Control', 'public, max-age=86400');
           return new Response(object.body, { headers });
         }
 
-        return jsonResponse({ error: "API route not found" }, 404);
+        return jsonResponse({ error: 'API route not found' }, 404);
       } catch (err: unknown) {
-        const message = err instanceof Error ? err.message : "Server Error";
+        const message = err instanceof Error ? err.message : 'Server Error';
         return jsonResponse({ success: false, error: message }, 500);
       }
     }
