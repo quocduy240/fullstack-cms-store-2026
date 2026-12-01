@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Lock, X, ShieldCheck, KeyRound, AlertCircle } from 'lucide-react';
+import { Lock, Mail, X, ShieldCheck, KeyRound, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { DEFAULT_ADMIN_EMAIL } from '../utils/wpHelpers';
 
 interface AdminAuthModalProps {
   isOpen: boolean;
@@ -16,7 +17,9 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
   onAuthenticated,
   onLogout,
 }) => {
+  const [emailInput, setEmailInput] = useState(DEFAULT_ADMIN_EMAIL);
   const [tokenInput, setTokenInput] = useState('551673ba49354756f0152d204d567776');
+  const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -24,9 +27,15 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
 
   const handleVerify = async (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = tokenInput.trim();
-    if (!cleaned) {
-      setErrorMsg('Vui lòng nhập ADMIN_TOKEN để xác thực.');
+    const cleanedEmail = emailInput.trim().toLowerCase();
+    const cleanedToken = tokenInput.trim();
+
+    if (!cleanedEmail) {
+      setErrorMsg('Vui lòng nhập Gmail quản trị viên (quocduy240@gmail.com).');
+      return;
+    }
+    if (!cleanedToken) {
+      setErrorMsg('Vui lòng nhập mật khẩu (biến ADMIN_TOKEN) để xác thực.');
       return;
     }
 
@@ -38,16 +47,21 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${cleaned}`,
+          Authorization: `Bearer ${cleanedToken}`,
         },
+        body: JSON.stringify({
+          email: cleanedEmail,
+          password: cleanedToken,
+        }),
       });
       const data = await res.json();
       if (res.ok && data.success) {
-        sessionStorage.setItem('ADMIN_TOKEN', cleaned);
-        onAuthenticated(cleaned);
+        sessionStorage.setItem('ADMIN_TOKEN', cleanedToken);
+        sessionStorage.setItem('ADMIN_EMAIL', data.email || cleanedEmail);
+        onAuthenticated(cleanedToken);
         onClose();
       } else {
-        setErrorMsg(data.error || 'Sai Admin Token. Vui lòng kiểm tra lại.');
+        setErrorMsg(data.error || 'Sai thông tin Gmail hoặc mật khẩu ADMIN_TOKEN.');
       }
     } catch {
       setErrorMsg('Không thể kết nối tới Cloudflare Worker API (/api/auth/verify).');
@@ -68,7 +82,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
           <div className="flex items-center gap-2.5">
             <KeyRound className="w-5 h-5 text-amber-800" />
             <h2 id="admin-modal-title" className="text-lg font-semibold text-zinc-900">
-              Quản trị (Admin)
+              Đăng nhập Quản trị (WP-Admin)
             </h2>
           </div>
           <button
@@ -86,14 +100,18 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
             <div className="p-4 bg-emerald-950/5 border border-emerald-800/20 rounded-lg flex items-start gap-3">
               <ShieldCheck className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
               <div className="text-sm text-zinc-700 space-y-1">
-                <p className="font-semibold text-zinc-900">Đã kích hoạt phiên Quản trị viên</p>
+                <p className="font-semibold text-zinc-900">
+                  Đã đăng nhập: {DEFAULT_ADMIN_EMAIL}
+                </p>
                 <p className="text-xs text-zinc-600">
-                  Token đã được lưu trong <code className="font-mono-tabular">sessionStorage</code>. Toàn bộ quyền Thêm, Sửa, Xóa trên D1, xóa cache KV và Upload R2 đã mở khóa.
+                  Phiên Quản trị viên đã được xác thực qua biến môi trường{' '}
+                  <code className="font-mono-tabular">ADMIN_TOKEN</code>. Toàn bộ quyền Thêm, Sửa, Xóa trên D1, xóa cache KV và Upload R2 đã mở khóa.
                 </p>
               </div>
             </div>
 
             <div className="text-xs text-zinc-500 space-y-1 font-mono-tabular">
+              <div>Admin Gmail: {DEFAULT_ADMIN_EMAIL}</div>
               <div>D1 Binding: fullstack-cms-store-2026-db</div>
               <div>R2 Bucket: fullstack-cms-store-2026-r2</div>
             </div>
@@ -110,6 +128,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 type="button"
                 onClick={() => {
                   sessionStorage.removeItem('ADMIN_TOKEN');
+                  sessionStorage.removeItem('ADMIN_EMAIL');
                   onLogout();
                   onClose();
                 }}
@@ -122,28 +141,57 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
         ) : (
           <form onSubmit={handleVerify} className="pt-5 space-y-4">
             <p className="text-sm text-zinc-600 leading-relaxed">
-              Nhập <code className="font-mono-tabular font-medium text-zinc-900">ADMIN_TOKEN</code> để xác thực qua endpoint{' '}
-              <code className="font-mono-tabular text-xs text-amber-900">POST /api/auth/verify</code> và mở khóa bảng điều khiển <strong>WP-Admin</strong> (Soạn thảo bài viết, Trang tĩnh, Chuyên mục, Duyệt bình luận và Thư viện Media R2).
+              Đăng nhập bằng tài khoản Gmail Quản trị viên và mật khẩu lấy từ biến môi trường{' '}
+              <code className="font-mono-tabular font-medium text-zinc-900">ADMIN_TOKEN</code> để mở khóa <strong>WP-Admin</strong>.
             </p>
 
             <div>
+              <label htmlFor="admin-email-input" className="block text-xs font-semibold text-zinc-800 mb-1.5">
+                Tài khoản Gmail Quản trị
+              </label>
+              <div className="relative">
+                <input
+                  id="admin-email-input"
+                  type="email"
+                  value={emailInput}
+                  onChange={(e) => setEmailInput(e.target.value)}
+                  placeholder="quocduy240@gmail.com"
+                  className="w-full px-3.5 py-2.5 pr-10 text-sm bg-white border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900"
+                  autoComplete="email"
+                />
+                <Mail className="w-4 h-4 text-zinc-400 absolute right-3.5 top-3" />
+              </div>
+            </div>
+
+            <div>
               <label htmlFor="admin-token-input" className="block text-xs font-semibold text-zinc-800 mb-1.5">
-                Mã bảo mật (Bearer ADMIN_TOKEN)
+                Mật khẩu (biến ADMIN_TOKEN)
               </label>
               <div className="relative">
                 <input
                   id="admin-token-input"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   value={tokenInput}
                   onChange={(e) => setTokenInput(e.target.value)}
-                  placeholder="Nhập ADMIN_TOKEN"
-                  className="w-full px-3.5 py-2.5 text-sm bg-white border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900 font-mono-tabular"
-                  autoFocus
+                  placeholder="Nhập mật khẩu từ biến ADMIN_TOKEN"
+                  className="w-full px-3.5 py-2.5 pr-16 text-sm bg-white border border-zinc-300 rounded-lg focus:outline-none focus:border-zinc-900 font-mono-tabular"
+                  autoComplete="current-password"
                 />
-                <Lock className="w-4 h-4 text-zinc-400 absolute right-3.5 top-3" />
+                <div className="absolute right-2.5 top-2 flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                    className="p-1 text-zinc-400 hover:text-zinc-700 rounded"
+                  >
+                    {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                  </button>
+                  <Lock className="w-4 h-4 text-zinc-400" />
+                </div>
               </div>
               <p className="mt-1.5 text-xs text-zinc-500">
-                Token từ <code className="font-mono-tabular">.env</code> đã được điền sẵn để xác thực nhanh.
+                Gmail <code className="font-mono-tabular">quocduy240@gmail.com</code> và mật khẩu{' '}
+                <code className="font-mono-tabular">ADMIN_TOKEN</code> từ <code className="font-mono-tabular">.env</code> đã được điền sẵn.
               </p>
             </div>
 
@@ -167,7 +215,7 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
                 disabled={loading}
                 className="px-4 py-2 text-xs font-semibold text-white bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 rounded-lg transition-colors whitespace-nowrap shrink-0"
               >
-                {loading ? 'Đang xác thực...' : 'Xác thực & Mở khóa'}
+                {loading ? 'Đang đăng nhập...' : 'Đăng nhập WP-Admin'}
               </button>
             </div>
           </form>
@@ -176,3 +224,4 @@ export const AdminAuthModal: React.FC<AdminAuthModalProps> = ({
     </div>
   );
 };
+

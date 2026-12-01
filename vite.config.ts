@@ -12,7 +12,13 @@ import {
   INITIAL_TERMS,
 } from './src/data/seedData';
 import { WPComment, WPMediaItem, WPPost, WPSiteOptions, WPTerm } from './src/types';
-import { buildRssXml, buildSitemapXml, generateVietnameseSlug } from './src/utils/wpHelpers';
+import {
+  buildRssXml,
+  buildSitemapXml,
+  DEFAULT_ADMIN_EMAIL,
+  generateVietnameseSlug,
+  validateAdminCredentials,
+} from './src/utils/wpHelpers';
 
 export default defineConfig(() => {
   // In-memory simulation of Cloudflare D1, KV, and R2 for local preview on port 3000
@@ -25,13 +31,13 @@ export default defineConfig(() => {
   const kvStore = new Map<string, string>();
   const r2Store = new Map<string, { buffer: Buffer; contentType: string; etag: string }>();
 
+  const expectedAdminEmail = process.env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL;
   const expectedAdminToken = process.env.ADMIN_TOKEN || '551673ba49354756f0152d204d567776';
 
   function verifyBearerToken(authHeader?: string): boolean {
     if (!authHeader || !authHeader.startsWith('Bearer ')) return false;
     const token = authHeader.slice(7).trim();
-    // Accept both configured ADMIN_TOKEN and fallback 'admin2026' for smooth preview testing
-    if (token === expectedAdminToken || token === 'admin2026') return true;
+    if (token === expectedAdminToken) return true;
     return false;
   }
 
@@ -120,9 +126,35 @@ export default defineConfig(() => {
               );
 
               if (pathname === '/api/auth/verify' && method === 'POST') {
-                return isAuthed
-                  ? sendJson({ success: true })
-                  : sendJson({ success: false, error: 'Sai Admin Token' }, 401);
+                const rawBuf = await readRawBody();
+                let body: Record<string, unknown> = {};
+                if (rawBuf.length > 0) {
+                  try {
+                    body = JSON.parse(rawBuf.toString('utf-8')) as Record<string, unknown>;
+                  } catch {
+                    body = {};
+                  }
+                }
+                const headerToken =
+                  typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+                    ? authHeader.slice(7).trim()
+                    : '';
+                const email = String(body.email || DEFAULT_ADMIN_EMAIL);
+                const password = String(body.password || headerToken || '');
+
+                const check = validateAdminCredentials({
+                  email,
+                  password,
+                  expectedEmail: expectedAdminEmail,
+                  expectedToken: expectedAdminToken,
+                });
+
+                return check.valid
+                  ? sendJson({ success: true, email: check.email })
+                  : sendJson(
+                      { success: false, error: check.error || 'Sai thông tin đăng nhập Admin' },
+                      401
+                    );
               }
 
               const isPublicCommentPost = pathname === '/api/wp/comments' && method === 'POST';

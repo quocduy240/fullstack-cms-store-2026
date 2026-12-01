@@ -181,3 +181,52 @@ export function buildRssXml(baseUrl: string, options: WPSiteOptions, posts: WPPo
 
   return `<?xml version="1.0" encoding="UTF-8"?>\n<rss version="2.0">\n  <channel>\n    <title>${escapeXml(options.site_title)}</title>\n    <link>${cleanBase}/</link>\n    <description>${escapeXml(options.site_tagline)}</description>\n    <language>vi-VN</language>\n${itemsXml}\n  </channel>\n</rss>`;
 }
+
+export const DEFAULT_ADMIN_EMAIL = 'quocduy240@gmail.com';
+
+/**
+ * Validate Admin login credentials: Gmail address must match expectedEmail (quocduy240@gmail.com)
+ * and password must match expectedToken (env.ADMIN_TOKEN) using constant-time character comparison.
+ */
+export function validateAdminCredentials(params: {
+  email: string;
+  password: string;
+  expectedEmail?: string;
+  expectedToken: string;
+}): { valid: boolean; email?: string; error?: string } {
+  const allowedEmail = (params.expectedEmail || DEFAULT_ADMIN_EMAIL).trim().toLowerCase();
+  const inputEmail = (params.email || '').trim().toLowerCase();
+  const inputPassword = (params.password || '').trim();
+  const targetToken = (params.expectedToken || '').trim();
+
+  if (!inputEmail) {
+    return { valid: false, error: 'Vui lòng nhập địa chỉ Gmail quản trị viên.' };
+  }
+
+  if (inputEmail !== allowedEmail) {
+    return {
+      valid: false,
+      error: `Email không có quyền Quản trị. Vui lòng đăng nhập bằng ${allowedEmail}.`,
+    };
+  }
+
+  if (!inputPassword) {
+    return { valid: false, error: 'Vui lòng nhập mật khẩu (biến ADMIN_TOKEN).' };
+  }
+
+  if (!targetToken || inputPassword.length !== targetToken.length) {
+    return { valid: false, error: 'Mật khẩu không khớp với biến môi trường ADMIN_TOKEN.' };
+  }
+
+  let mismatch = 0;
+  for (let i = 0; i < inputPassword.length; i++) {
+    mismatch |= inputPassword.charCodeAt(i) ^ targetToken.charCodeAt(i);
+  }
+
+  if (mismatch !== 0) {
+    return { valid: false, error: 'Mật khẩu không khớp với biến môi trường ADMIN_TOKEN.' };
+  }
+
+  return { valid: true, email: allowedEmail };
+}
+

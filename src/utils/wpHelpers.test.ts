@@ -6,6 +6,8 @@ import {
   analyzePostSeo,
   buildSitemapXml,
   buildRssXml,
+  validateAdminCredentials,
+  DEFAULT_ADMIN_EMAIL,
 } from './wpHelpers';
 import { INITIAL_POSTS, INITIAL_SITE_OPTIONS } from '../data/seedData';
 
@@ -50,3 +52,31 @@ test('buildSitemapXml and buildRssXml generate valid XML structures', () => {
   assert.equal(rss.includes('<rss version="2.0">'), true);
   assert.equal(rss.includes('AURELIA CHRONICLE'), true);
 });
+
+test('validateAdminCredentials authenticates quocduy240@gmail.com with ADMIN_TOKEN password', () => {
+  const envToken = '551673ba49354756f0152d204d567776';
+  assert.equal(DEFAULT_ADMIN_EMAIL, 'quocduy240@gmail.com');
+
+  const ok = validateAdminCredentials({
+    email: 'quocduy240@gmail.com',
+    password: envToken,
+    expectedToken: envToken,
+  });
+  assert.equal(ok.valid, true);
+  assert.equal(ok.email, 'quocduy240@gmail.com');
+
+  const wrongEmail = validateAdminCredentials({
+    email: 'other@gmail.com',
+    password: envToken,
+    expectedToken: envToken,
+  });
+  assert.equal(wrongEmail.valid, false);
+
+  const wrongPass = validateAdminCredentials({
+    email: 'quocduy240@gmail.com',
+    password: 'wrong-token',
+    expectedToken: envToken,
+  });
+  assert.equal(wrongPass.valid, false);
+});
+

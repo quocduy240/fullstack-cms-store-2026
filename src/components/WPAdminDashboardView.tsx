@@ -330,12 +330,15 @@ export const WPAdminDashboardView: React.FC<WPAdminDashboardViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
         {/* Left WP-Admin Sidebar Navigation (3 cols) */}
         <aside className="lg:col-span-3 bg-white border border-stone-200 rounded-xl p-4 space-y-6 lg:sticky lg:top-24">
-          <div className="px-2 pb-3 border-b border-stone-200">
+          <div className="px-2 pb-3 border-b border-stone-200 space-y-0.5">
             <div className="text-[11px] font-mono-tabular uppercase text-amber-900 font-semibold">
               WordPress Edge CMS
             </div>
             <div className="text-base font-serif-display font-semibold text-stone-900">
               Quản Trị WP-Admin
+            </div>
+            <div className="text-xs font-mono-tabular text-stone-500 truncate">
+              quocduy240@gmail.com
             </div>
           </div>
 

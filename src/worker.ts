@@ -1,5 +1,11 @@
 // Pure TypeScript Cloudflare Worker (No Node.js built-in imports)
-import { generateVietnameseSlug, buildSitemapXml, buildRssXml } from './utils/wpHelpers';
+import {
+  generateVietnameseSlug,
+  buildSitemapXml,
+  buildRssXml,
+  validateAdminCredentials,
+  DEFAULT_ADMIN_EMAIL,
+} from './utils/wpHelpers';
 import { WPPost, WPTerm, WPSiteOptions } from './types';
 
 export interface D1PreparedStatement {
@@ -50,6 +56,7 @@ export interface Env {
   KV: KVNamespace;
   R2: R2Bucket;
   ADMIN_TOKEN: string;
+  ADMIN_EMAIL?: string;
 }
 
 const CORS_HEADERS = {
@@ -209,11 +216,29 @@ export default {
 
     if (path.startsWith('/api/')) {
       try {
-        // 1. Admin Auth Verification
+        // 1. Admin Auth Verification (Gmail quocduy240@gmail.com + password from env.ADMIN_TOKEN)
         if (path === '/api/auth/verify' && method === 'POST') {
-          return verifyAdminToken(request, env)
-            ? jsonResponse({ success: true })
-            : jsonResponse({ success: false, error: 'Sai Admin Token' }, 401);
+          let body: Record<string, unknown> = {};
+          try {
+            body = (await request.json()) as Record<string, unknown>;
+          } catch {
+            body = {};
+          }
+          const authHeader = request.headers.get('Authorization') || '';
+          const headerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+          const email = String(body.email || DEFAULT_ADMIN_EMAIL);
+          const password = String(body.password || headerToken || '');
+
+          const check = validateAdminCredentials({
+            email,
+            password,
+            expectedEmail: env.ADMIN_EMAIL || DEFAULT_ADMIN_EMAIL,
+            expectedToken: env.ADMIN_TOKEN,
+          });
+
+          return check.valid
+            ? jsonResponse({ success: true, email: check.email })
+            : jsonResponse({ success: false, error: check.error || 'Sai thông tin đăng nhập Admin' }, 401);
         }
 
         // Enforce Bearer ADMIN_TOKEN on all /api/admin/* routes, /api/upload, and mutating methods except public comment creation
